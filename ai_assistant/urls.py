@@ -23,4 +23,5 @@ urlpatterns = [
     path('admin/', admin.site.urls),
     path('api-auth/', include('rest_framework.urls')),
     path('api/v1/auth-status/', AuthStatusView.as_view(), name='auth-status'),
+    path('api/v1/', include('auth_accounts.urls')),
 ]

@@ -34,6 +34,7 @@ ALLOWED_HOSTS = env.list('DJANGO_ALLOWED_HOSTS', default=['*'])
 INSTALLED_APPS = [
     'rest_framework',
     'core',
+    'auth_accounts',
 
     'django.contrib.admin',
     'django.contrib.auth',
