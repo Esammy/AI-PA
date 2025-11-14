@@ -1,6 +1,6 @@
 # ai_assistant/core/authentication.py
 from dataclasses import dataclass
-from typing import Optional
+from typing import Optional, TYPE_CHECKING
 
 import httpx
 from django.conf import settings
@@ -10,10 +10,15 @@ from jose.exceptions import JWTError
 from rest_framework import authentication, exceptions
 
 
+if TYPE_CHECKING:  # pragma: no cover
+    from ai_assistant.tenancy.models import Tenant
+
+
 @dataclass
 class SupabaseUser:
     claims: dict
     tenant_id: Optional[str] = None
+    tenant: "Tenant | None" = None
 
     @property
     def is_authenticated(self) -> bool:
@@ -37,7 +42,12 @@ class SupabaseJWTAuthentication(authentication.BaseAuthentication):
             return None
 
         payload = self._decode_jwt(token)
-        tenant_id = payload.get(settings.SUPABASE_CONFIG['tenant_claim'])
+        
+        # Extract tenant_id from user_metadata (stored during signup)
+        # Supabase includes user_metadata in the JWT claims
+        user_metadata = payload.get('user_metadata', {})
+        tenant_id = user_metadata.get('tenant_id') or payload.get(settings.SUPABASE_CONFIG['tenant_claim'])
+        
         request.tenant_id = tenant_id
 
         user = SupabaseUser(claims=payload, tenant_id=tenant_id)

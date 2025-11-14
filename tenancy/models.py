@@ -1,3 +1,375 @@
-from django.db import models
+"""
+Tenant-aware data models.
+"""
+from __future__ import annotations
 
-# Create your models here.
+import uuid
+from typing import Optional
+
+from django.core.validators import RegexValidator
+from django.db import models
+from django.utils import timezone
+
+
+class TimeStampedModel(models.Model):
+    """Abstract base that tracks creation and modification times."""
+
+    created_at = models.DateTimeField(default=timezone.now, editable=False)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        abstract = True
+
+
+class TenantAccountQuerySet(models.QuerySet):
+    def active(self) -> "TenantAccountQuerySet":
+        return self.filter(is_active=True)
+
+    def by_external_id(self, external_id: str) -> "TenantAccountQuerySet":
+        return self.filter(external_id=external_id)
+
+
+class TenantScopedQuerySet(models.QuerySet):
+    """QuerySet helpers for models that include a tenant foreign key."""
+
+    def for_tenant(self, tenant: "Tenant | str | uuid.UUID") -> "TenantScopedQuerySet":
+        tenant_id = tenant.id if isinstance(tenant, Tenant) else tenant
+        return self.filter(tenant_id=tenant_id)
+
+
+class TenantScopedManager(models.Manager.from_queryset(TenantScopedQuerySet)):  # type: ignore[misc]
+    def for_tenant(self, tenant: "Tenant | str | uuid.UUID") -> TenantScopedQuerySet:
+        return self.get_queryset().for_tenant(tenant)
+
+
+class Tenant(TimeStampedModel):
+    """
+    Represents a customer account.
+
+    The Supabase JWT must contain a tenant identifier which is persisted in
+    `external_id`. This allows us to associate Supabase users with local data.
+    """
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    external_id = models.CharField(
+        max_length=64,
+        unique=True,
+        help_text="Identifier provided by Supabase claims (e.g., tenant_id).",
+    )
+    name = models.CharField(max_length=255)
+    slug = models.SlugField(
+        max_length=64,
+        unique=True,
+        validators=[RegexValidator(r"^[a-z0-9-]+$", "Slug must be lowercase alphanumeric or dashes.")],
+    )
+    primary_contact_email = models.EmailField(blank=True)
+    is_active = models.BooleanField(default=True)
+    metadata = models.JSONField(default=dict, blank=True)
+
+    objects = TenantAccountQuerySet.as_manager()
+
+    class Meta:
+        db_table = "tenants"
+        ordering = ("name",)
+
+    def __str__(self) -> str:
+        return self.name
+
+
+class TenantAwareModel(TimeStampedModel):
+    """Abstract model that enforces a tenant foreign key."""
+
+    tenant = models.ForeignKey(
+        Tenant,
+        on_delete=models.CASCADE,
+        related_name="%(class)ss",
+    )
+
+    objects: TenantScopedManager = TenantScopedManager()
+
+    class Meta:
+        abstract = True
+
+
+class TenantUser(TenantAwareModel):
+    """
+    Representation of a Supabase-authenticated user within a tenant.
+    """
+
+    ROLE_OWNER = "owner"
+    ROLE_ADMIN = "admin"
+    ROLE_MEMBER = "member"
+    ROLE_AGENT = "agent"
+
+    ROLE_CHOICES = [
+        (ROLE_OWNER, "Owner"),
+        (ROLE_ADMIN, "Admin"),
+        (ROLE_MEMBER, "Member"),
+        (ROLE_AGENT, "Agent"),
+    ]
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    auth_user_id = models.UUIDField(
+        help_text="Supabase auth user UUID",
+        unique=True,
+    )
+    email = models.EmailField()
+    full_name = models.CharField(max_length=255, blank=True)
+    role = models.CharField(max_length=32, choices=ROLE_CHOICES, default=ROLE_MEMBER)
+    is_active = models.BooleanField(default=True)
+    metadata = models.JSONField(default=dict, blank=True)
+
+    objects: TenantScopedManager = TenantScopedManager()
+
+    class Meta:
+        db_table = "tenant_users"
+        unique_together = ("tenant", "email")
+        ordering = ("email",)
+
+    def __str__(self) -> str:
+        return f"{self.email} ({self.tenant})"
+
+
+class UserPreference(TenantAwareModel):
+    """
+    Stores per-tenant user preferences such as scheduling rules or voice options.
+    """
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    user = models.OneToOneField(
+        TenantUser,
+        on_delete=models.CASCADE,
+        related_name="preferences",
+    )
+    scheduling_rules = models.JSONField(default=dict, blank=True)
+    voice_preferences = models.JSONField(default=dict, blank=True)
+    working_hours = models.JSONField(default=dict, blank=True)
+    locale = models.CharField(max_length=32, default="en-US")
+
+    objects: TenantScopedManager = TenantScopedManager()
+
+    class Meta:
+        db_table = "user_preferences"
+
+
+class Contact(TenantAwareModel):
+    """Lead or contact record synced across channels."""
+
+    SOURCE_WEB = "web"
+    SOURCE_EMAIL = "email"
+    SOURCE_PHONE = "phone"
+    SOURCE_MANUAL = "manual"
+    SOURCE_CHOICES = [
+        (SOURCE_WEB, "Web"),
+        (SOURCE_EMAIL, "Email"),
+        (SOURCE_PHONE, "Phone"),
+        (SOURCE_MANUAL, "Manual"),
+    ]
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    external_id = models.CharField(max_length=128, blank=True)
+    first_name = models.CharField(max_length=120, blank=True)
+    last_name = models.CharField(max_length=120, blank=True)
+    email = models.EmailField(blank=True)
+    phone = models.CharField(max_length=64, blank=True)
+    company = models.CharField(max_length=255, blank=True)
+    source = models.CharField(max_length=32, choices=SOURCE_CHOICES, default=SOURCE_WEB)
+    metadata = models.JSONField(default=dict, blank=True)
+    tags = models.JSONField(default=list, blank=True)
+    last_interacted_at = models.DateTimeField(blank=True, null=True)
+
+    objects: TenantScopedManager = TenantScopedManager()
+
+    class Meta:
+        db_table = "contacts"
+        indexes = [
+            models.Index(fields=("tenant", "email")),
+            models.Index(fields=("tenant", "phone")),
+        ]
+
+    def __str__(self) -> str:
+        return self.email or self.phone or self.first_name or str(self.id)
+
+
+class Conversation(TenantAwareModel):
+    """Interaction history including embeddings for RAG."""
+
+    CHANNEL_VOICE = "voice"
+    CHANNEL_EMAIL = "email"
+    CHANNEL_CHAT = "chat"
+    CHANNEL_WEBHOOK = "webhook"
+    CHANNEL_CHOICES = [
+        (CHANNEL_VOICE, "Voice"),
+        (CHANNEL_EMAIL, "Email"),
+        (CHANNEL_CHAT, "Chat"),
+        (CHANNEL_WEBHOOK, "Webhook"),
+    ]
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    contact = models.ForeignKey(
+        Contact,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="conversations",
+    )
+    channel = models.CharField(max_length=32, choices=CHANNEL_CHOICES)
+    subject = models.CharField(max_length=255, blank=True)
+    transcript = models.TextField(blank=True)
+    summary = models.TextField(blank=True)
+    embedding = models.JSONField(default=list, blank=True)
+    metadata = models.JSONField(default=dict, blank=True)
+    occurred_at = models.DateTimeField(default=timezone.now)
+
+    objects: TenantScopedManager = TenantScopedManager()
+
+    class Meta:
+        db_table = "conversations"
+        indexes = [
+            models.Index(fields=("tenant", "occurred_at")),
+        ]
+
+
+class CalendarEvent(TenantAwareModel):
+    """Calendar event records synced with Google Workspace or Calendly."""
+
+    STATUS_SCHEDULED = "scheduled"
+    STATUS_CANCELLED = "cancelled"
+    STATUS_COMPLETED = "completed"
+    STATUS_RESCHEDULED = "rescheduled"
+    STATUS_CHOICES = [
+        (STATUS_SCHEDULED, "Scheduled"),
+        (STATUS_CANCELLED, "Cancelled"),
+        (STATUS_COMPLETED, "Completed"),
+        (STATUS_RESCHEDULED, "Rescheduled"),
+    ]
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    external_id = models.CharField(max_length=128, blank=True)
+    title = models.CharField(max_length=255)
+    description = models.TextField(blank=True)
+    start_at = models.DateTimeField()
+    end_at = models.DateTimeField()
+    timezone = models.CharField(max_length=64, default="UTC")
+    organizer_email = models.EmailField(blank=True)
+    status = models.CharField(max_length=32, choices=STATUS_CHOICES, default=STATUS_SCHEDULED)
+    location = models.CharField(max_length=255, blank=True)
+    attendees = models.JSONField(default=list, blank=True)
+    metadata = models.JSONField(default=dict, blank=True)
+
+    objects: TenantScopedManager = TenantScopedManager()
+
+    class Meta:
+        db_table = "calendar_events"
+        indexes = [
+            models.Index(fields=("tenant", "start_at")),
+            models.Index(fields=("tenant", "external_id")),
+        ]
+
+
+class AgentExecution(TenantAwareModel):
+    """Audit log of agent workflows executed through the orchestrator."""
+
+    STATUS_PENDING = "pending"
+    STATUS_RUNNING = "running"
+    STATUS_COMPLETED = "completed"
+    STATUS_FAILED = "failed"
+    STATUS_RETRY = "retry"
+
+    STATUS_CHOICES = [
+        (STATUS_PENDING, "Pending"),
+        (STATUS_RUNNING, "Running"),
+        (STATUS_COMPLETED, "Completed"),
+        (STATUS_FAILED, "Failed"),
+        (STATUS_RETRY, "Retry Scheduled"),
+    ]
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    name = models.CharField(max_length=120)
+    agent_type = models.CharField(max_length=120)
+    status = models.CharField(max_length=32, choices=STATUS_CHOICES, default=STATUS_PENDING)
+    correlation_id = models.CharField(max_length=128, blank=True)
+    input_payload = models.JSONField(default=dict, blank=True)
+    output_payload = models.JSONField(default=dict, blank=True)
+    error = models.TextField(blank=True)
+    started_at = models.DateTimeField(null=True, blank=True)
+    completed_at = models.DateTimeField(null=True, blank=True)
+
+    objects: TenantScopedManager = TenantScopedManager()
+
+    class Meta:
+        db_table = "agent_executions"
+        indexes = [
+            models.Index(fields=("tenant", "agent_type")),
+            models.Index(fields=("tenant", "status")),
+        ]
+
+    @property
+    def duration_seconds(self) -> Optional[float]:
+        if self.started_at and self.completed_at:
+            delta = self.completed_at - self.started_at
+            return delta.total_seconds()
+        return None
+
+
+class WebhookLog(TenantAwareModel):
+    """Stores raw webhook events received by the system."""
+
+    STATUS_RECEIVED = "received"
+    STATUS_PROCESSED = "processed"
+    STATUS_FAILED = "failed"
+
+    STATUS_CHOICES = [
+        (STATUS_RECEIVED, "Received"),
+        (STATUS_PROCESSED, "Processed"),
+        (STATUS_FAILED, "Failed"),
+    ]
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    source = models.CharField(max_length=64)
+    event_type = models.CharField(max_length=128, blank=True)
+    payload = models.JSONField()
+    received_at = models.DateTimeField(default=timezone.now)
+    status = models.CharField(max_length=32, choices=STATUS_CHOICES, default=STATUS_RECEIVED)
+    response_status = models.PositiveIntegerField(null=True, blank=True)
+    error = models.TextField(blank=True)
+
+    objects: TenantScopedManager = TenantScopedManager()
+
+    class Meta:
+        db_table = "webhooks_log"
+        indexes = [
+            models.Index(fields=("tenant", "source")),
+            models.Index(fields=("tenant", "received_at")),
+        ]
+
+
+class LLMUsage(TenantAwareModel):
+    """Tracks LLM provider utilisation and costs."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    provider = models.CharField(max_length=64)
+    model = models.CharField(max_length=128)
+    prompt_tokens = models.PositiveIntegerField(default=0)
+    completion_tokens = models.PositiveIntegerField(default=0)
+    total_tokens = models.PositiveIntegerField(default=0)
+    cost = models.DecimalField(max_digits=10, decimal_places=4, default=0)
+    currency = models.CharField(max_length=8, default="USD")
+    metadata = models.JSONField(default=dict, blank=True)
+    occurred_at = models.DateTimeField(default=timezone.now)
+
+    objects: TenantScopedManager = TenantScopedManager()
+
+    class Meta:
+        db_table = "llm_usage"
+        indexes = [
+            models.Index(fields=("tenant", "occurred_at")),
+            models.Index(fields=("tenant", "provider")),
+        ]
+
+    def update_token_counts(self) -> None:
+        self.total_tokens = self.prompt_tokens + self.completion_tokens
+
+    def save(self, *args, **kwargs):
+        self.update_token_counts()
+        super().save(*args, **kwargs)
