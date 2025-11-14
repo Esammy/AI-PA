@@ -1,0 +1,349 @@
+"""
+Chat Agent - Handles text-based conversations for meeting booking.
+"""
+from __future__ import annotations
+
+import logging
+from typing import Any, Dict
+
+from django.utils import timezone
+
+from llm.factory import LLMProviderFactory
+from tenancy.models import Contact, Conversation
+
+from .base_agent import BaseAgent
+
+logger = logging.getLogger(__name__)
+
+
+class ChatAgent(BaseAgent):
+    """
+    Chat Agent handles text-based conversations.
+    
+    Maintains conversation context, processes user messages,
+    and converts natural language to structured requests for the Orchestrator.
+    """
+
+    def __init__(self, tenant, conversation_id: str | None = None, **kwargs):
+        """
+        Initialize Chat Agent.
+        
+        Args:
+            tenant: Tenant instance
+            conversation_id: Optional existing conversation ID to continue
+            **kwargs: Additional configuration
+        """
+        super().__init__(tenant, **kwargs)
+        self.conversation_id = conversation_id
+        self.conversation: Conversation | None = None
+        self._load_conversation()
+
+    def _load_conversation(self):
+        """Load or create conversation."""
+        if self.conversation_id:
+            try:
+                self.conversation = Conversation.objects.for_tenant(self.tenant).get(
+                    id=self.conversation_id
+                )
+            except Conversation.DoesNotExist:
+                self.conversation = None
+
+    def execute(self, input_data: Dict[str, Any], context: Dict[str, Any] | None = None) -> Dict[str, Any]:
+        """
+        Process a chat message and generate response.
+        
+        Args:
+            input_data: {
+                "message": "User's message text",
+                "contact_name": "Optional - user's name",
+                "contact_email": "Optional - user's email",
+                "contact_phone": "Optional - user's phone"
+            }
+            context: Optional context from previous messages
+        
+        Returns:
+            {
+                "success": bool,
+                "response": "Agent's text response",
+                "structured_data": {...},  # If ready to send to orchestrator
+                "conversation_id": "uuid",
+                "needs_more_info": bool,  # Whether more questions needed
+            }
+        """
+        user_message = input_data.get("message", "")
+        if not user_message:
+            return {
+                "success": False,
+                "error": "Message is required",
+            }
+
+        # Get or create conversation
+        if not self.conversation:
+            self.conversation = Conversation.objects.create(
+                tenant=self.tenant,
+                channel=Conversation.CHANNEL_CHAT,
+                subject="Meeting Booking Conversation",
+                transcript=user_message,
+            )
+            self.conversation_id = str(self.conversation.id)
+
+        # Get conversation history
+        conversation_history = self._get_conversation_history()
+
+        # Generate response using LLM
+        try:
+            response = self._generate_response(user_message, conversation_history, input_data)
+            
+            # Update conversation transcript
+            self._update_transcript(user_message, response["response"])
+            
+            # Check if we have enough info to structure request
+            structured_data = self._extract_structured_data(conversation_history + [
+                {"role": "user", "content": user_message},
+                {"role": "assistant", "content": response["response"]},
+            ])
+
+            return {
+                "success": True,
+                "response": response["response"],
+                "structured_data": structured_data,
+                "conversation_id": self.conversation_id,
+                "needs_more_info": not structured_data.get("ready_for_booking", False),
+            }
+
+        except Exception as e:
+            logger.error(f"Chat agent error: {e}", exc_info=True)
+            return {
+                "success": False,
+                "error": str(e),
+                "conversation_id": self.conversation_id,
+            }
+
+    def _get_conversation_history(self) -> list[Dict[str, str]]:
+        """Get conversation history for context."""
+        if not self.conversation or not self.conversation.transcript:
+            return []
+
+        # For now, simple approach - in production, use proper message parsing
+        # or store messages separately
+        messages = []
+        # This is a placeholder - in production, parse transcript properly
+        return messages
+
+    def _build_system_prompt(self) -> str:
+        """
+        Build system prompt using agent configuration if available.
+        
+        Returns:
+            System prompt string
+        """
+        # Get boss name from tenant
+        boss_name = self.tenant.name or "the executive"
+        
+        # Get agent configuration
+        try:
+            from tenancy.models import AgentConfig
+            config = AgentConfig.objects.for_tenant(self.tenant).first()
+        except Exception:
+            config = None
+        
+        # Build persona description
+        if config and config.persona_name:
+            persona_intro = f"You are {config.persona_name}, an AI personal assistant working for {boss_name}."
+            if config.persona_description:
+                persona_intro += f" {config.persona_description}"
+        else:
+            persona_intro = f"You are a friendly AI personal assistant working for {boss_name}."
+        
+        # Build tone and style instructions
+        tone_instruction = ""
+        if config:
+            tone = config.tone or "professional"
+            language_style = config.language_style or "clear"
+            tone_instruction = f"\nCommunication Style:\n- Tone: {tone}\n- Language Style: {language_style}"
+            
+            if config.response_style:
+                style_parts = []
+                if config.response_style.get("use_emojis"):
+                    style_parts.append("You may use emojis sparingly when appropriate")
+                if config.response_style.get("formality_level"):
+                    style_parts.append(f"Formality level: {config.response_style.get('formality_level')}")
+                if style_parts:
+                    tone_instruction += "\n- " + "\n- ".join(style_parts)
+        
+        # Custom instructions
+        custom_instructions = ""
+        if config and config.custom_instructions:
+            custom_instructions = f"\n\nAdditional Instructions:\n{config.custom_instructions}"
+        
+        system_prompt = f"""{persona_intro}
+Your job is to help people book meetings with {boss_name}.
+
+Important context:
+- You work FOR {boss_name} (you are their AI assistant)
+- People contacting you want to book meetings WITH {boss_name}
+- Never refer to "{boss_name}" as "your boss" - they are the person you serve
+- The person booking the meeting is a guest/visitor, not someone with their own boss{tone_instruction}
+
+Your job is to:
+1. Greet users warmly
+2. Ask for necessary information: name, email, meeting purpose, preferred time
+3. Be conversational and helpful
+4. Once you have all information, confirm the details
+
+Keep responses concise and natural. Ask one question at a time if possible.
+Examples:
+- "I'd be happy to help you book a meeting with {boss_name}!"
+- "Let me help you schedule a meeting with {boss_name}."
+- "I'll arrange a meeting with {boss_name} for you."{custom_instructions}
+"""
+        return system_prompt
+
+    def _generate_response(
+        self,
+        user_message: str,
+        conversation_history: list[Dict[str, str]],
+        input_data: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        """Generate LLM response for the conversation."""
+        system_prompt = self._build_system_prompt()
+
+        # Build conversation context
+        prompt_parts = []
+        if conversation_history:
+            for msg in conversation_history[-5:]:  # Last 5 messages for context
+                role = msg.get("role", "user")
+                content = msg.get("content", "")
+                if role == "user":
+                    prompt_parts.append(f"User: {content}")
+                else:
+                    prompt_parts.append(f"Assistant: {content}")
+
+        prompt_parts.append(f"User: {user_message}")
+        prompt_parts.append("Assistant:")
+
+        full_prompt = "\n".join(prompt_parts)
+
+        # Get LLM response
+        llm_response = LLMProviderFactory.generate_with_tracking(
+            prompt=full_prompt,
+            tenant=self.tenant,
+            system_prompt=system_prompt,
+            temperature=0.7,
+        )
+
+        return {
+            "response": llm_response.content,
+        }
+
+    def _extract_structured_data(self, conversation_history: list[Dict[str, str]]) -> Dict[str, Any]:
+        """
+        Extract structured data from conversation.
+        
+        Uses LLM to analyze conversation and extract booking information.
+        """
+        # Build conversation text
+        conversation_text = "\n".join([
+            f"{msg.get('role', 'user').title()}: {msg.get('content', '')}"
+            for msg in conversation_history
+        ])
+
+        extraction_prompt = f"""Analyze this conversation and extract meeting booking information.
+
+            Conversation:
+            {conversation_text}
+
+            Extract the following information if available:
+            - contact_name: User's name
+            - contact_email: User's email
+            - contact_phone: User's phone number (if mentioned)
+            - meeting_purpose: What the meeting is about
+            - preferred_times: When they want to meet (list of preferred times)
+            - intent: "book_meeting" if they want to book, "query" if just asking
+
+            Respond in JSON format:
+            {{
+                "contact_name": "name or null",
+                "contact_email": "email or null",
+                "contact_phone": "phone or null",
+                "meeting_purpose": "purpose or null",
+                "preferred_times": ["time1", "time2"] or [],
+                "intent": "book_meeting" or "query",
+                "ready_for_booking": true or false  // true if all required fields are present
+            }}"""
+
+        try:
+            response = LLMProviderFactory.generate_with_tracking(
+                prompt=extraction_prompt,
+                tenant=self.tenant,
+                system_prompt="You are a data extraction assistant. Extract structured data from conversations.",
+                temperature=0.3,  # Lower temperature for more consistent extraction
+            )
+
+            # Parse JSON from response
+            import json
+            import re
+            json_match = re.search(r'\{.*\}', response.content, re.DOTALL)
+            if json_match:
+                structured_data = json.loads(json_match.group())
+                structured_data["intent"] = structured_data.get("intent", "book_meeting")
+                return structured_data
+
+        except Exception as e:
+            logger.warning(f"Failed to extract structured data: {e}")
+
+        # Fallback: return basic structure
+        return {
+            "intent": "book_meeting",
+            "ready_for_booking": False,
+        }
+
+    def _update_transcript(self, user_message: str, assistant_response: str):
+        """Update conversation transcript."""
+        if not self.conversation:
+            return
+
+        current_transcript = self.conversation.transcript or ""
+        new_transcript = f"{current_transcript}\n\nUser: {user_message}\nAssistant: {assistant_response}"
+        
+        self.conversation.transcript = new_transcript
+        self.conversation.save(update_fields=['transcript'])
+
+    def get_or_create_contact(self, input_data: Dict[str, Any]) -> Contact:
+        """Get or create contact from input data."""
+        email = input_data.get("contact_email")
+        phone = input_data.get("contact_phone")
+        name = input_data.get("contact_name", "")
+
+        if email:
+            contact, _ = Contact.objects.for_tenant(self.tenant).get_or_create(
+                email=email,
+                defaults={
+                    "first_name": name.split()[0] if name else "",
+                    "last_name": " ".join(name.split()[1:]) if len(name.split()) > 1 else "",
+                    "phone": phone or "",
+                    "source": Contact.SOURCE_WEB,
+                },
+            )
+            return contact
+
+        if phone:
+            contact, _ = Contact.objects.for_tenant(self.tenant).get_or_create(
+                phone=phone,
+                defaults={
+                    "first_name": name.split()[0] if name else "",
+                    "last_name": " ".join(name.split()[1:]) if len(name.split()) > 1 else "",
+                    "source": Contact.SOURCE_PHONE,
+                },
+            )
+            return contact
+
+        # Create contact with just name if no email/phone
+        contact = Contact.objects.create(
+            tenant=self.tenant,
+            first_name=name.split()[0] if name else "",
+            last_name=" ".join(name.split()[1:]) if len(name.split()) > 1 else "",
+            source=Contact.SOURCE_WEB,
+        )
+        return contact
+

@@ -130,6 +130,86 @@ class TenantUser(TenantAwareModel):
         return f"{self.email} ({self.tenant})"
 
 
+class AgentConfig(TenantAwareModel):
+    """
+    Stores per-tenant agent configuration including persona, behavior, and customization.
+    
+    This allows each tenant to customize their AI assistant's personality, tone, and behavior.
+    """
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    tenant = models.OneToOneField(
+        Tenant,
+        on_delete=models.CASCADE,
+        related_name="agent_config",
+    )
+    
+    # Persona & Behavior
+    persona_name = models.CharField(
+        max_length=100,
+        blank=True,
+        help_text="Name/identity of the AI assistant (e.g., 'Alex', 'Sarah', 'Executive Assistant')",
+    )
+    persona_description = models.TextField(
+        blank=True,
+        help_text="Detailed description of the assistant's personality and role",
+    )
+    tone = models.CharField(
+        max_length=50,
+        default="professional",
+        help_text="Communication tone: professional, friendly, formal, casual, etc.",
+    )
+    language_style = models.CharField(
+        max_length=50,
+        default="clear",
+        help_text="Language style: clear, concise, detailed, conversational, etc.",
+    )
+    
+    # Behavior Customization
+    greeting_message = models.TextField(
+        blank=True,
+        help_text="Custom greeting message (if empty, uses default)",
+    )
+    response_style = models.JSONField(
+        default=dict,
+        blank=True,
+        help_text="Response style preferences: use_emojis, formality_level, etc.",
+    )
+    custom_instructions = models.TextField(
+        blank=True,
+        help_text="Custom instructions for the AI assistant behavior",
+    )
+    
+    # Agent-specific settings
+    chat_agent_config = models.JSONField(
+        default=dict,
+        blank=True,
+        help_text="Chat agent specific configuration",
+    )
+    calendar_agent_config = models.JSONField(
+        default=dict,
+        blank=True,
+        help_text="Calendar agent specific configuration",
+    )
+    email_agent_config = models.JSONField(
+        default=dict,
+        blank=True,
+        help_text="Email agent specific configuration",
+    )
+    
+    # Metadata
+    is_active = models.BooleanField(default=True)
+    metadata = models.JSONField(default=dict, blank=True)
+
+    objects: TenantScopedManager = TenantScopedManager()
+
+    class Meta:
+        db_table = "agent_configs"
+
+    def __str__(self) -> str:
+        return f"Agent Config for {self.tenant.name}"
+
+
 class UserPreference(TenantAwareModel):
     """
     Stores per-tenant user preferences such as scheduling rules or voice options.

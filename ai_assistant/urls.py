@@ -25,4 +25,6 @@ urlpatterns = [
     path('api/v1/auth-status/', AuthStatusView.as_view(), name='auth-status'),
     path('api/v1/', include('auth_accounts.urls')),
     path('api/v1/llm/', include('llm.urls')),
+    path('api/v1/agents/', include('agents.urls')),
+    path('api/v1/', include('tenancy.urls')),
 ]

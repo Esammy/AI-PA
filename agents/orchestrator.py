@@ -1,0 +1,546 @@
+"""
+Orchestrator Agent - Central coordinator for all agents.
+
+Uses LangGraph to manage state and coordinate agent workflows.
+"""
+from __future__ import annotations
+
+import logging
+import uuid
+from datetime import datetime
+from typing import Annotated, Literal, TypedDict
+
+from django.apps import apps
+from django.utils import timezone
+from langgraph.graph import END, START, StateGraph
+
+from llm.factory import LLMProviderFactory
+
+from .factory import AgentFactory
+
+logger = logging.getLogger(__name__)
+
+
+class OrchestratorState(TypedDict):
+    """
+    State structure for the orchestrator workflow.
+    
+    This state is passed between nodes in the LangGraph workflow.
+    """
+
+    # Input
+    request_id: str
+    tenant_id: str
+    input_data: dict  # Structured data from Ingestion Agent or Chat Agent
+    channel: str  # chat, webhook, email, voice, etc. (chat is primary)
+
+    # Planning
+    plan: dict | None  # Action plan created by LLM
+    selected_agents: list[str] | None  # List of agents to execute
+
+    # Execution
+    agent_results: dict  # Results from each agent execution
+    current_agent: str | None  # Currently executing agent
+
+    # Status
+    status: Literal["pending", "planning", "executing", "completed", "failed"]
+    error: str | None
+    started_at: datetime | None
+    completed_at: datetime | None
+
+
+class Orchestrator:
+    """
+    Central orchestrator that coordinates all agents.
+    
+    Uses LangGraph state machine to manage workflow:
+    INGESTION → PLANNING → ACTION → REPORTING → COMPLETE
+    """
+
+    def __init__(self, tenant):
+        """
+        Initialize orchestrator for a tenant.
+
+        Args:
+            tenant: Tenant instance
+        """
+        self.tenant = tenant
+        self.graph = self._build_graph()
+
+    def _build_graph(self) -> StateGraph:
+        """Build the LangGraph workflow."""
+        workflow = StateGraph[OrchestratorState, None, OrchestratorState, OrchestratorState](OrchestratorState)
+
+        # Add nodes
+        workflow.add_node("planning", self._planning_node)
+        workflow.add_node("action", self._action_node)
+        workflow.add_node("reporting", self._reporting_node)
+
+        # Define edges
+        workflow.add_edge(START, "planning")
+        workflow.add_edge("planning", "action")
+        workflow.add_edge("action", "reporting")
+        workflow.add_edge("reporting", END)
+
+        return workflow.compile()
+
+    def _planning_node(self, state: OrchestratorState) -> OrchestratorState:
+        """
+        Planning node: Analyzes input and creates action plan.
+        
+        Uses LLM to determine which agents to invoke and what actions to take.
+        """
+        logger.info(f"[{state['request_id']}] Planning phase started")
+
+        try:
+            # Get LLM response for planning
+            prompt = self._create_planning_prompt(state)
+            
+            response = LLMProviderFactory.generate_with_tracking(
+                prompt=prompt,
+                tenant=self.tenant,
+                system_prompt=self._get_system_prompt(),
+                temperature=0.7,
+            )
+
+            # Parse LLM response to extract plan
+            # For now, we'll use a simple structure
+            # In production, you'd want more sophisticated parsing
+            plan = self._parse_plan(response.content, state)
+            
+            state["plan"] = plan
+            state["selected_agents"] = plan.get("agents", [])
+            state["status"] = "planning"
+            
+            logger.info(f"[{state['request_id']}] Planning complete: {plan}")
+
+        except Exception as e:
+            logger.error(f"[{state['request_id']}] Planning failed: {e}", exc_info=True)
+            state["status"] = "failed"
+            state["error"] = f"Planning failed: {str(e)}"
+
+        return state
+
+    def _action_node(self, state: OrchestratorState) -> OrchestratorState:
+        """
+        Action node: Executes the planned actions using appropriate agents.
+        
+        Delegates to specific action agents based on the plan.
+        Note: Reporting Agent is executed last and only reports final outcome.
+        """
+        logger.info(f"[{state['request_id']}] Action phase started")
+
+        if state.get("status") == "failed":
+            return state
+
+        state["status"] = "executing"
+        state["agent_results"] = {}
+
+        selected_agents = state.get("selected_agents", [])
+        
+        if not selected_agents:
+            logger.warning(f"[{state['request_id']}] No agents selected for execution")
+            state["status"] = "completed"
+            return state
+
+        # Separate reporting agent from other agents
+        # Reporting should only run after all other agents complete
+        action_agents = [a for a in selected_agents if a not in ["reporting_agent", "reporting"]]
+        has_reporting = "reporting_agent" in selected_agents or "reporting" in selected_agents
+
+        # Execute action agents first (calendar, email, etc.)
+        for agent_name in action_agents:
+            try:
+                state["current_agent"] = agent_name
+                logger.info(f"[{state['request_id']}] Executing agent: {agent_name}")
+                
+                # Placeholder for agent execution
+                # This will be replaced with actual agent calls
+                result = self._execute_agent(agent_name, state)
+                state["agent_results"][agent_name] = result
+                
+            except Exception as e:
+                logger.error(f"[{state['request_id']}] Agent {agent_name} failed: {e}", exc_info=True)
+                state["agent_results"][agent_name] = {
+                    "success": False,
+                    "error": str(e),
+                }
+
+        # Execute reporting agent last with final outcome
+        if has_reporting:
+            try:
+                reporting_agent_name = "reporting_agent" if "reporting_agent" in selected_agents else "reporting"
+                state["current_agent"] = reporting_agent_name
+                logger.info(f"[{state['request_id']}] Executing reporting agent with final outcome")
+                
+                # Determine final outcome based on action agent results
+                final_outcome = self._determine_final_outcome(state)
+                
+                # Execute reporting with final outcome
+                result = self._execute_agent(reporting_agent_name, state, final_outcome=final_outcome)
+                state["agent_results"][reporting_agent_name] = result
+                
+            except Exception as e:
+                reporting_agent_name = "reporting_agent" if "reporting_agent" in selected_agents else "reporting"
+                logger.error(f"[{state['request_id']}] Reporting agent failed: {e}", exc_info=True)
+                state["agent_results"][reporting_agent_name] = {
+                    "success": False,
+                    "error": str(e),
+                }
+
+        state["current_agent"] = None
+        state["status"] = "completed"
+        logger.info(f"[{state['request_id']}] Action phase completed")
+
+        return state
+
+    def _determine_final_outcome(self, state: OrchestratorState) -> dict:
+        """
+        Determine the final outcome based on agent results.
+        
+        Returns:
+            dict with success status and details for reporting
+        """
+        agent_results = state.get("agent_results", {})
+        
+        # Check if calendar agent succeeded (primary indicator of meeting booked)
+        calendar_result = agent_results.get("calendar_agent", {}) or agent_results.get("calendar", {})
+        calendar_success = calendar_result.get("success", False)
+        
+        # Extract meeting details if available
+        meeting_details = calendar_result.get("meeting_details", {})
+        
+        if calendar_success and meeting_details:
+            return {
+                "success": True,
+                "status": "meeting_booked",
+                "message": f"Meeting booked successfully",
+                "meeting_details": meeting_details,
+                "contact_info": state.get("input_data", {}).get("contact_name", "Unknown"),
+            }
+        else:
+            # Determine reason for failure
+            error = calendar_result.get("error", "Unknown error")
+            return {
+                "success": False,
+                "status": "meeting_not_booked",
+                "message": f"Meeting booking failed: {error}",
+                "error": error,
+                "contact_info": state.get("input_data", {}).get("contact_name", "Unknown"),
+            }
+
+    def _reporting_node(self, state: OrchestratorState) -> OrchestratorState:
+        """
+        Reporting node: Logs execution and prepares summary.
+        
+        Creates execution log entry and prepares any reporting needed.
+        """
+        logger.info(f"[{state['request_id']}] Reporting phase started")
+
+        try:
+            # Log execution to database
+            self._log_execution(state)
+            
+            state["completed_at"] = timezone.now()
+            state["status"] = "completed"
+            
+            logger.info(f"[{state['request_id']}] Orchestration completed successfully")
+
+        except Exception as e:
+            logger.error(f"[{state['request_id']}] Reporting failed: {e}", exc_info=True)
+            # Don't fail the whole workflow if reporting fails
+            state["status"] = "completed"
+
+        return state
+
+    def _create_planning_prompt(self, state: OrchestratorState) -> str:
+        """Create prompt for LLM planning phase."""
+        input_data = state.get("input_data", {})
+        channel = state.get("channel", "unknown")
+
+        prompt = f"""You are an AI orchestrator that decides which agents to use for a task.
+
+            Input Channel: {channel}
+            Input Data: {input_data}
+
+            Available Agents:
+            - calendar_agent: For checking availability and booking appointments
+            - email_agent: For sending confirmation emails and invites
+            - reporting_agent: For notifying the boss via WhatsApp/Slack/Telegram
+            - context_agent: For retrieving user preferences and history (if needed)
+
+            Based on the input, determine:
+            1. Which agents should be invoked (list of agent names)
+            2. What actions each agent should take
+            3. The order of execution
+
+            Respond in JSON format:
+            {{
+                "agents": ["agent1", "agent2"],
+                "actions": {{
+                    "agent1": "action description",
+                    "agent2": "action description"
+                }},
+                "reasoning": "Why these agents were selected"
+            }}
+            """
+
+        return prompt
+
+    def _parse_plan(self, llm_response: str, state: OrchestratorState) -> dict:
+        """
+        Parse LLM response into structured plan.
+        
+        For now, uses simple parsing. In production, use structured output.
+        """
+        import json
+        import re
+
+        # Try to extract JSON from response
+        json_match = re.search(r'\{.*\}', llm_response, re.DOTALL)
+        if json_match:
+            try:
+                plan = json.loads(json_match.group())
+                return plan
+            except json.JSONDecodeError:
+                pass
+
+        # Fallback: create basic plan based on input
+        channel = state.get("channel", "")
+        input_data = state.get("input_data", {})
+
+        # Simple rule-based planning as fallback
+        agents = []
+        intent = input_data.get("intent", "").lower()
+        message = str(input_data.get("message", "")).lower()
+        
+        # For meeting booking requests
+        if intent == "book_meeting" or "meeting" in message or "schedule" in message or "appointment" in message:
+            agents = ["calendar_agent", "email_agent", "reporting_agent"]
+        # For calendar-related queries
+        elif "calendar" in message or "availability" in message:
+            agents = ["calendar_agent"]
+        # For email-related tasks
+        elif "email" in message and "send" in message:
+            agents = ["email_agent"]
+        # Default: if channel is chat, assume meeting booking
+        elif channel == "chat":
+            agents = ["calendar_agent", "email_agent", "reporting_agent"]
+
+        return {
+            "agents": agents,
+            "actions": {agent: "Execute based on input" for agent in agents},
+            "reasoning": "Fallback plan based on input analysis",
+        }
+
+    def _execute_agent(self, agent_name: str, state: OrchestratorState, final_outcome: dict | None = None) -> dict:
+        """
+        Execute a specific agent.
+        
+        Args:
+            agent_name: Name of the agent to execute
+            state: Current orchestrator state
+            final_outcome: For reporting_agent, the final outcome to report
+        
+        Returns:
+            Agent execution result
+        """
+        logger.info(f"[{state['request_id']}] Executing {agent_name}")
+        
+        try:
+            # Normalize agent name (remove _agent suffix if present)
+            normalized_name = agent_name.replace("_agent", "")
+            
+            # Create agent instance
+            agent = AgentFactory.create_agent(normalized_name, tenant=self.tenant)
+            
+            # Prepare input data for agent
+            input_data = state.get("input_data", {})
+            
+            # For reporting agent, use final outcome
+            if (agent_name == "reporting_agent" or agent_name == "reporting") and final_outcome:
+                agent_input = {
+                    "final_outcome": final_outcome,
+                    "channel": input_data.get("notification_channel"),  # From preferences
+                }
+            # For calendar agent, prepare booking data
+            elif agent_name == "calendar_agent" or agent_name == "calendar":
+                agent_input = {
+                    "action": "book_meeting",
+                    "contact_name": input_data.get("contact_name"),
+                    "contact_email": input_data.get("contact_email"),
+                    "contact_phone": input_data.get("contact_phone"),
+                    "meeting_purpose": input_data.get("meeting_purpose", "Meeting"),
+                    "preferred_times": input_data.get("preferred_times", []),
+                    "duration_minutes": input_data.get("duration_minutes", 30),
+                }
+            # For email agent, prepare email data
+            elif agent_name == "email_agent" or agent_name == "email":
+                # Get meeting details from calendar agent result if available
+                calendar_result = state.get("agent_results", {}).get("calendar_agent", {}) or state.get("agent_results", {}).get("calendar", {})
+                meeting_details = calendar_result.get("meeting_details", {})
+                
+                agent_input = {
+                    "action": "send_confirmation",
+                    "to_email": input_data.get("contact_email"),
+                    "contact_name": input_data.get("contact_name", "Guest"),
+                    "meeting_details": meeting_details,
+                }
+            else:
+                agent_input = input_data
+            
+            # Execute agent
+            result = agent.execute(agent_input, context={"state": state})
+            
+            return result
+            
+        except Exception as e:
+            logger.error(f"[{state['request_id']}] Agent {agent_name} execution failed: {e}", exc_info=True)
+            return {
+                "success": False,
+                "error": str(e),
+                "agent": agent_name,
+            }
+
+    def _get_system_prompt(self) -> str:
+        """Get system prompt for LLM."""
+        return """You are an intelligent orchestrator that coordinates AI agents.
+                    Your job is to analyze incoming requests and determine which agents should handle them.
+                    Be precise and efficient in your planning."""
+
+    def _log_execution(self, state: OrchestratorState):
+        """Log execution to AgentExecution model."""
+        try:
+            AgentExecution = apps.get_model('tenancy', 'AgentExecution')
+            
+            AgentExecution.objects.create(
+                tenant=self.tenant,
+                name=f"Orchestration: {state.get('request_id')}",
+                agent_type="orchestrator",
+                status=state.get("status", "completed"),
+                correlation_id=state.get("request_id"),
+                input_payload=state.get("input_data", {}),
+                output_payload={
+                    "plan": state.get("plan"),
+                    "agent_results": state.get("agent_results", {}),
+                },
+                error=state.get("error"),
+                started_at=state.get("started_at"),
+                completed_at=state.get("completed_at") or timezone.now(),
+            )
+        except Exception as e:
+            logger.error(f"Failed to log execution: {e}", exc_info=True)
+
+    def execute(self, input_data: dict, channel: str = "chat") -> dict:
+        """
+        Execute the orchestrator workflow.
+
+        Args:
+            input_data: Raw input data (for chat: {"message": "...", ...})
+            channel: Source channel (chat, webhook, email, voice, etc.)
+
+        Returns:
+            Execution result with status and outputs
+        """
+        request_id = str(uuid.uuid4())
+        
+        # If channel is chat, process through Chat Agent first
+        if channel == "chat":
+            try:
+                chat_agent = AgentFactory.create_agent(
+                    "chat",
+                    tenant=self.tenant,
+                    conversation_id=input_data.get("conversation_id"),
+                )
+                chat_result = chat_agent.execute(input_data)
+                
+                if not chat_result.get("success"):
+                    return {
+                        "success": False,
+                        "request_id": request_id,
+                        "status": "failed",
+                        "error": chat_result.get("error", "Chat agent failed"),
+                        "chat_response": chat_result.get("response"),
+                    }
+                
+                # Use structured data from chat agent
+                structured_data = chat_result.get("structured_data", {})
+                structured_data["conversation_id"] = chat_result.get("conversation_id")
+                
+                # If chat agent needs more info, return early
+                if chat_result.get("needs_more_info", True):
+                    return {
+                        "success": True,
+                        "request_id": request_id,
+                        "status": "needs_more_info",
+                        "chat_response": chat_result.get("response"),
+                        "conversation_id": chat_result.get("conversation_id"),
+                    }
+                
+                input_data = structured_data
+                
+            except Exception as e:
+                logger.error(f"[{request_id}] Chat agent failed: {e}", exc_info=True)
+                return {
+                    "success": False,
+                    "request_id": request_id,
+                    "status": "failed",
+                    "error": f"Chat processing failed: {str(e)}",
+                }
+        elif channel == "webhook":
+            # For webhooks, structure the data directly here
+            # (Webhook views should do this before calling orchestrator, but this is a fallback)
+            structured_data = {
+                "intent": "book_meeting",
+                "contact_name": input_data.get("name") or input_data.get("contact_name"),
+                "contact_email": input_data.get("email") or input_data.get("contact_email"),
+                "contact_phone": input_data.get("phone") or input_data.get("contact_phone"),
+                "meeting_purpose": input_data.get("purpose") or input_data.get("message") or input_data.get("subject"),
+                "preferred_times": input_data.get("preferred_times", []),
+                "ready_for_booking": bool(input_data.get("email") and input_data.get("name")),
+            }
+            input_data = structured_data
+        else:
+            # For other channels, assume input_data is already structured
+            structured_data = input_data
+        
+        initial_state: OrchestratorState = {
+            "request_id": request_id,
+            "tenant_id": str(self.tenant.id),
+            "input_data": structured_data,
+            "channel": channel,
+            "plan": None,
+            "selected_agents": None,
+            "agent_results": {},
+            "current_agent": None,
+            "status": "pending",
+            "error": None,
+            "started_at": timezone.now(),
+            "completed_at": None,
+        }
+
+        logger.info(f"[{request_id}] Starting orchestration for tenant {self.tenant.id}")
+
+        try:
+            # Run the graph
+            final_state = self.graph.invoke(initial_state)
+            
+            return {
+                "success": final_state.get("status") == "completed",
+                "request_id": request_id,
+                "status": final_state.get("status"),
+                "plan": final_state.get("plan"),
+                "agent_results": final_state.get("agent_results", {}),
+                "error": final_state.get("error"),
+                "conversation_id": structured_data.get("conversation_id"),
+            }
+
+        except Exception as e:
+            logger.error(f"[{request_id}] Orchestration failed: {e}", exc_info=True)
+            return {
+                "success": False,
+                "request_id": request_id,
+                "status": "failed",
+                "error": str(e),
+            }
+

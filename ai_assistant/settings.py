@@ -37,6 +37,7 @@ INSTALLED_APPS = [
     'auth_accounts',
     'tenancy',
     'llm',
+    'agents',
 
     'django.contrib.admin',
     'django.contrib.auth',

@@ -16,3 +16,10 @@ langchain-core>=0.3.0
 langchain-groq>=0.1.0
 langchain-openai>=0.2.0
 langchain-mistralai>=0.1.0
+
+# LangGraph for agent orchestration
+langgraph>=0.2.0
+
+# Redis for state management
+redis>=5.0.0
+hiredis>=2.2.0
