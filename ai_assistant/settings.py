@@ -36,6 +36,7 @@ INSTALLED_APPS = [
     'core',
     'auth_accounts',
     'tenancy',
+    'llm',
 
     'django.contrib.admin',
     'django.contrib.auth',
@@ -115,6 +116,36 @@ SUPABASE_CONFIG = {
     'tenant_claim': env('SUPABASE_TENANT_CLAIM', default='tenant_id'),
     'jwt_secret': env('SUPABASE_JWT_SECRET', default='').strip() or None,
     'jwks_cache_timeout': timedelta(hours=12).total_seconds(),
+}
+
+# LLM Provider Configuration
+LLM_CONFIG = {
+    'primary_provider': env('LLM_PRIMARY_PROVIDER', default='groq'),
+    'fallback_providers': env.list('LLM_FALLBACK_PROVIDERS', default=['openai', 'mistral']),
+    
+    # Groq Configuration
+    'groq_api_key': env('GROQ_API_KEY', default='').strip(),
+    'groq_model': env('GROQ_MODEL', default='llama-3.1-8b-instant'),
+    'groq_config': {
+        'temperature': env.float('GROQ_TEMPERATURE', default=0.7),
+        'max_tokens': env.int('GROQ_MAX_TOKENS', default=None) or None,
+    },
+    
+    # OpenAI Configuration
+    'openai_api_key': env('OPENAI_API_KEY', default=''),
+    'openai_model': env('OPENAI_MODEL', default='gpt-4o-mini'),
+    'openai_config': {
+        'temperature': env.float('OPENAI_TEMPERATURE', default=0.7),
+        'max_tokens': env.int('OPENAI_MAX_TOKENS', default=None) or None,
+    },
+    
+    # Mistral Configuration
+    'mistral_api_key': env('MISTRAL_API_KEY', default=''),
+    'mistral_model': env('MISTRAL_MODEL', default='mistral-small-latest'),
+    'mistral_config': {
+        'temperature': env.float('MISTRAL_TEMPERATURE', default=0.7),
+        'max_tokens': env.int('MISTRAL_MAX_TOKENS', default=None) or None,
+    },
 }
 
 # Password validation
