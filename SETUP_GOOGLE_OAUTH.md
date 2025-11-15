@@ -8,9 +8,14 @@ This error occurs because Google OAuth credentials are not configured. Follow th
 
 1. Go to [Google Cloud Console](https://console.cloud.google.com/)
 2. Create a new project or select an existing one
-3. Enable the Google Calendar API:
+3. **Enable the Google Calendar API** (REQUIRED):
    - Go to "APIs & Services" > "Library"
    - Search for "Google Calendar API"
+   - Click "Enable"
+   - **Wait a few minutes** for the API to be fully enabled
+4. **Enable the Google OAuth2 API** (REQUIRED for userinfo):
+   - Go to "APIs & Services" > "Library"
+   - Search for "Google OAuth2 API" or "People API"
    - Click "Enable"
 
 ## Step 2: Create OAuth 2.0 Credentials
@@ -55,6 +60,22 @@ After adding the environment variables, restart your Django development server.
 5. After authorization, you'll be redirected back to the callback URL
 
 ## Troubleshooting
+
+### "Error 403: access_denied - App has not completed Google verification process"
+**This is the most common issue during development!**
+
+Your app is in "Testing" mode, which means only approved test users can sign in. To fix:
+
+1. Go to [Google Cloud Console](https://console.cloud.google.com/)
+2. Navigate to: **APIs & Services** > **OAuth consent screen**
+3. Scroll down to **Test users** section
+4. Click **+ ADD USERS**
+5. Add your email address (the one you're using to sign in): `egwusamuel2015@gmail.com`
+6. Click **ADD**
+7. **Wait a few minutes** for the changes to propagate
+8. Try the OAuth flow again
+
+**Note:** You can add up to 100 test users. For production, you'll need to submit your app for verification.
 
 ### "Authentication credentials were not provided"
 - Make sure you're sending the `Authorization: Bearer <your-jwt-token>` header

@@ -120,9 +120,10 @@ class GoogleCalendarConnectView(APIView):
 
         redirect_url = request.query_params.get('redirect_url', '')
         
-        # Create state parameter with tenant_id and redirect_url
+        # Create state parameter with tenant_id (external_id) and redirect_url
+        # We use external_id because that's how tenants are identified throughout the system
         state_data = {
-            'tenant_id': str(tenant.id),
+            'tenant_id': tenant.external_id,
             'redirect_url': redirect_url,
         }
         state = urlencode(state_data)
@@ -161,7 +162,7 @@ class GoogleCalendarConnectView(APIView):
 
 
 @api_view(['GET'])
-@permission_classes([IsAuthenticated])
+@permission_classes([])  # No authentication required - Google redirects here
 def google_calendar_callback(request):
     """
     Handle Google Calendar OAuth callback.
@@ -170,42 +171,65 @@ def google_calendar_callback(request):
     Query params:
     - code: Authorization code from Google
     - state: State parameter (contains tenant_id and redirect_url)
+    
+    Note: This endpoint does not require authentication because Google
+    redirects here directly. We validate the tenant via the state parameter.
     """
-    tenant = getattr(request, 'tenant', None)
-    if not tenant:
-        tenant_id = getattr(request, 'tenant_id', None)
-        if tenant_id:
-            from tenancy.models import Tenant
-            try:
-                tenant = Tenant.objects.by_external_id(tenant_id).get()
-                request.tenant = tenant
-            except Tenant.DoesNotExist:
-                return Response(
-                    {'error': 'Tenant not found'},
-                    status=status.HTTP_404_NOT_FOUND,
-                )
-
-    if not tenant:
-        return Response(
-            {'error': 'Tenant not available. Ensure you are authenticated.'},
-            status=status.HTTP_401_UNAUTHORIZED,
-        )
-
     code = request.query_params.get('code')
     state = request.query_params.get('state', '')
 
     if not code:
+        error_msg = request.query_params.get('error', 'Authorization code is required')
         return Response(
-            {'error': 'Authorization code is required'},
+            {'error': error_msg, 'error_description': request.query_params.get('error_description', '')},
             status=status.HTTP_400_BAD_REQUEST,
         )
 
-    # Parse state to get redirect_url
-    redirect_url = ''
-    if state:
-        from urllib.parse import parse_qs
-        state_params = parse_qs(state)
-        redirect_url = state_params.get('redirect_url', [''])[0]
+    if not state:
+        return Response(
+            {'error': 'State parameter is required'},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    # Parse state to get tenant_id and redirect_url
+    from urllib.parse import parse_qs
+    state_params = parse_qs(state)
+    tenant_id_str = state_params.get('tenant_id', [''])[0]
+    redirect_url = state_params.get('redirect_url', [''])[0]
+
+    if not tenant_id_str:
+        return Response(
+            {'error': 'Invalid state parameter: tenant_id missing'},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    # Get tenant from state parameter (not from authentication)
+    # Try external_id first, then fallback to primary key (for backward compatibility)
+    from tenancy.models import Tenant
+    import uuid as uuid_lib
+    
+    tenant = None
+    try:
+        # First try by external_id (current method)
+        tenant = Tenant.objects.by_external_id(tenant_id_str).get()
+    except Tenant.DoesNotExist:
+        # Fallback: try as primary key UUID (for old authorization URLs)
+        try:
+            tenant_uuid = uuid_lib.UUID(tenant_id_str)
+            tenant = Tenant.objects.get(id=tenant_uuid)
+        except (ValueError, Tenant.DoesNotExist):
+            # Neither worked - tenant doesn't exist
+            logger.error(f"Tenant lookup failed for tenant_id: {tenant_id_str}")
+            if redirect_url:
+                return redirect(f"{redirect_url}?success=false&error=tenant_not_found&tenant_id={tenant_id_str}")
+            return Response(
+                {
+                    'error': 'Tenant not found',
+                    'tenant_id': tenant_id_str,
+                    'hint': 'Make sure you are using a fresh authorization URL. Call /connect/ again after restarting the server.'
+                },
+                status=status.HTTP_404_NOT_FOUND,
+            )
 
     try:
         try:
