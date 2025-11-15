@@ -57,7 +57,7 @@ class BaseAgent(ABC):
                 status=status,
                 input_payload=input_data,
                 output_payload=output_data,
-                error=error,
+                error=error or "",  # Use empty string instead of None
             )
         except Exception as e:
             import logging

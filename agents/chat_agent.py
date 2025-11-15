@@ -219,15 +219,24 @@ Important context:
 
 Your job is to:
 1. Greet users warmly
-2. Ask for necessary information: name, email, meeting purpose, preferred time
-3. Be conversational and helpful
-4. Once you have all information, confirm the details
+2. Distinguish between:
+   - QUERIES: When users ask about availability ("Is the boss available?", "Will he be free tomorrow?", "Can I check his schedule?")
+   - BOOKING REQUESTS: When users want to actually book ("I want to book a meeting", "Schedule a meeting", "Book an appointment")
+3. For QUERIES: Just answer the question about availability - DO NOT book anything
+4. For BOOKING REQUESTS: Ask for necessary information (name, email, meeting purpose, preferred time)
+5. Be conversational and helpful
+6. Once you have all information for a booking, confirm the details
+
+IMPORTANT: 
+- If someone asks "Is the boss available?" or "Will he be free?", they are ASKING, not requesting to book
+- Only proceed with booking when the user explicitly wants to book or schedule
+- When in doubt, ask for clarification: "Would you like me to check availability, or would you like to book a meeting?"
 
 Keep responses concise and natural. Ask one question at a time if possible.
 Examples:
-- "I'd be happy to help you book a meeting with {boss_name}!"
-- "Let me help you schedule a meeting with {boss_name}."
-- "I'll arrange a meeting with {boss_name} for you."{custom_instructions}
+- Query: "Is {boss_name} available tomorrow?" → "Let me check {boss_name}'s availability for tomorrow..."
+- Booking: "I want to book a meeting" → "I'd be happy to help you book a meeting with {boss_name}!"
+- Booking: "Schedule a meeting" → "Let me help you schedule a meeting with {boss_name}."{custom_instructions}
 """
         return system_prompt
 
@@ -271,9 +280,25 @@ Examples:
             if any(keyword in all_text.lower() for keyword in ["meeting", "purpose", "about"]):
                 context_summary += "The user has already discussed the meeting purpose. "
         
+        # Detect if this is a query vs booking request
+        user_message_lower = user_message.lower()
+        is_query = any(keyword in user_message_lower for keyword in [
+            "is the boss available", "will he be free", "is he free", "can i check",
+            "what times", "when is", "availability", "schedule", "free time"
+        ])
+        is_booking = any(keyword in user_message_lower for keyword in [
+            "book", "schedule", "set up", "arrange", "make an appointment"
+        ])
+        
+        query_instruction = ""
+        if is_query and not is_booking:
+            query_instruction = "\n\nIMPORTANT: The user is ASKING about availability, NOT requesting to book. Just answer their question about availability. DO NOT proceed with booking or ask for booking information."
+        
         full_prompt = f"""{conversation_context}
 
 {context_summary}
+
+{query_instruction}
 
 Remember: You should NOT ask for information that has already been provided in the conversation above. Use the information from previous messages to avoid repeating questions."""
         
@@ -306,13 +331,24 @@ Remember: You should NOT ask for information that has already been provided in t
             Conversation:
             {conversation_text}
 
+            CRITICAL: Distinguish between QUERIES and BOOKING REQUESTS:
+            - QUERY: User is asking about availability ("Is the boss available?", "Will he be free?", "Can I check his schedule?", "What times is he free?")
+            - BOOKING REQUEST: User wants to actually book ("I want to book", "Schedule a meeting", "Book an appointment", "Set up a meeting")
+
             Extract the following information if available:
             - contact_name: User's name
             - contact_email: User's email
             - contact_phone: User's phone number (if mentioned)
             - meeting_purpose: What the meeting is about
-            - preferred_times: When they want to meet (list of preferred times)
-            - intent: "book_meeting" if they want to book, "query" if just asking
+            - preferred_times: When they want to meet (list of preferred times). 
+              IMPORTANT: If user confirms a time like "10 AM is fine", extract it as "tomorrow 10 AM" 
+              if the conversation context suggests tomorrow, or include the date context.
+              Always include date context (e.g., "tomorrow 10 AM", "next week Monday 2pm") when possible.
+            - intent: 
+              * "query" if user is just asking about availability (DO NOT book)
+              * "check_availability" if user wants to check availability without booking
+              * "book_meeting" ONLY if user explicitly wants to book/schedule
+            - ready_for_booking: true ONLY if intent is "book_meeting" AND all required fields (name, email, purpose) are present
 
             Respond in JSON format:
             {{
@@ -321,9 +357,17 @@ Remember: You should NOT ask for information that has already been provided in t
                 "contact_phone": "phone or null",
                 "meeting_purpose": "purpose or null",
                 "preferred_times": ["time1", "time2"] or [],
-                "intent": "book_meeting" or "query",
-                "ready_for_booking": true or false  // true if all required fields are present
-            }}"""
+                "intent": "book_meeting" or "query" or "check_availability",
+                "ready_for_booking": false  // Only true if intent is "book_meeting" AND all required info is present
+            }}
+            
+            Examples:
+            - "Is the boss available tomorrow?" → {{"intent": "query", "ready_for_booking": false}}
+            - "Will he be free next week?" → {{"intent": "query", "ready_for_booking": false}}
+            - "I want to book a meeting" → {{"intent": "book_meeting", "ready_for_booking": false}} (needs more info)
+            - "Book a meeting tomorrow at 2pm, my name is John, email is john@example.com" → {{"intent": "book_meeting", "ready_for_booking": true}}
+            - "10 AM is fine by me" (after discussing tomorrow) → {{"preferred_times": ["tomorrow 10 AM"], "intent": "book_meeting"}}
+            - "2pm works for me" (after discussing tomorrow) → {{"preferred_times": ["tomorrow 2pm"], "intent": "book_meeting"}}"""
 
         try:
             response = LLMProviderFactory.generate_with_tracking(

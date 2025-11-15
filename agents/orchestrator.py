@@ -154,10 +154,42 @@ class Orchestrator:
                 state["current_agent"] = agent_name
                 logger.info(f"[{state['request_id']}] Executing agent: {agent_name}")
                 
-                # Placeholder for agent execution
-                # This will be replaced with actual agent calls
-                result = self._execute_agent(agent_name, state)
-                state["agent_results"][agent_name] = result
+                # For calendar agent, check availability first if preferred times are provided
+                if (agent_name == "calendar_agent" or agent_name == "calendar"):
+                    input_data = state.get("input_data", {})
+                    preferred_times = input_data.get("preferred_times", [])
+                    calendar_results = state.get("agent_results", {}).get("calendar_agent", {}) or state.get("agent_results", {}).get("calendar", {})
+                    availability_checked = calendar_results.get("availability_checked", False)
+                    
+                    # First, check availability if not already checked and preferred times exist
+                    if not availability_checked and preferred_times:
+                        logger.info(f"[{state['request_id']}] Checking availability for preferred times: {preferred_times}")
+                        result = self._execute_agent(agent_name, state)
+                        state["agent_results"][agent_name] = result
+                        
+                        # Check if availability check found available slots
+                        if result.get("success") and result.get("suggest_alternatives"):
+                            # No preferred times available - stop here, don't proceed to booking
+                            logger.warning(f"[{state['request_id']}] No preferred time slots available, stopping workflow")
+                            state["status"] = "completed"
+                            return state
+                        elif result.get("success") and result.get("availability_checked"):
+                            # Availability checked and slots are available - proceed to booking
+                            logger.info(f"[{state['request_id']}] Availability confirmed, proceeding to book meeting")
+                            # Execute booking
+                            result = self._execute_agent(agent_name, state)
+                            state["agent_results"][agent_name] = result
+                        else:
+                            # Availability check failed or no result
+                            logger.warning(f"[{state['request_id']}] Availability check failed or returned no result")
+                    else:
+                        # No preferred times or already checked - proceed directly to booking
+                        result = self._execute_agent(agent_name, state)
+                        state["agent_results"][agent_name] = result
+                else:
+                    # For other agents, execute normally
+                    result = self._execute_agent(agent_name, state)
+                    state["agent_results"][agent_name] = result
                 
             except Exception as e:
                 logger.error(f"[{state['request_id']}] Agent {agent_name} failed: {e}", exc_info=True)
@@ -267,7 +299,6 @@ class Orchestrator:
             - calendar_agent: For checking availability and booking appointments
             - email_agent: For sending confirmation emails and invites
             - reporting_agent: For notifying the boss via WhatsApp/Slack/Telegram
-            - context_agent: For retrieving user preferences and history (if needed)
 
             Based on the input, determine:
             1. Which agents should be invoked (list of agent names)
@@ -363,17 +394,30 @@ class Orchestrator:
                     "final_outcome": final_outcome,
                     "channel": input_data.get("notification_channel"),  # From preferences
                 }
-            # For calendar agent, prepare booking data
+            # For calendar agent, check if we need to check availability first or book directly
             elif agent_name == "calendar_agent" or agent_name == "calendar":
-                agent_input = {
-                    "action": "book_meeting",
-                    "contact_name": input_data.get("contact_name"),
-                    "contact_email": input_data.get("contact_email"),
-                    "contact_phone": input_data.get("contact_phone"),
-                    "meeting_purpose": input_data.get("meeting_purpose", "Meeting"),
-                    "preferred_times": input_data.get("preferred_times", []),
-                    "duration_minutes": input_data.get("duration_minutes", 30),
-                }
+                # Check if we've already checked availability
+                calendar_results = state.get("agent_results", {}).get("calendar_agent", {}) or state.get("agent_results", {}).get("calendar", {})
+                availability_checked = calendar_results.get("availability_checked", False)
+                
+                if not availability_checked and input_data.get("preferred_times"):
+                    # First, check availability
+                    agent_input = {
+                        "action": "check_availability",
+                        "preferred_times": input_data.get("preferred_times", []),
+                        "duration_minutes": input_data.get("duration_minutes", 30),
+                    }
+                else:
+                    # Book the meeting (availability already checked or no preferred times)
+                    agent_input = {
+                        "action": "book_meeting",
+                        "contact_name": input_data.get("contact_name"),
+                        "contact_email": input_data.get("contact_email"),
+                        "contact_phone": input_data.get("contact_phone"),
+                        "meeting_purpose": input_data.get("meeting_purpose", "Meeting"),
+                        "preferred_times": input_data.get("preferred_times", []),
+                        "duration_minutes": input_data.get("duration_minutes", 30),
+                    }
             # For email agent, prepare email data
             elif agent_name == "email_agent" or agent_name == "email":
                 # Get meeting details from calendar agent result if available
@@ -392,6 +436,24 @@ class Orchestrator:
             # Execute agent
             result = agent.execute(agent_input, context={"state": state})
             
+            # If this was an availability check, process the results
+            if agent_input.get("action") == "check_availability" and result.get("success"):
+                available_slots = result.get("available_slots", [])
+                # Check if any preferred time is available
+                available_preferred = [slot for slot in available_slots if slot.get("available") is True]
+                
+                if available_preferred:
+                    # At least one preferred time is available - mark as checked and proceed to booking
+                    result["availability_checked"] = True
+                    result["available_slots"] = available_slots
+                    logger.info(f"[{state['request_id']}] Found {len(available_preferred)} available time slot(s)")
+                else:
+                    # No preferred times available - suggest alternatives
+                    result["availability_checked"] = True
+                    result["available_slots"] = available_slots
+                    result["suggest_alternatives"] = True
+                    logger.warning(f"[{state['request_id']}] No preferred time slots available")
+            
             return result
             
         except Exception as e:
@@ -407,6 +469,111 @@ class Orchestrator:
         return """You are an intelligent orchestrator that coordinates AI agents.
                     Your job is to analyze incoming requests and determine which agents should handle them.
                     Be precise and efficient in your planning."""
+
+    def _generate_final_chat_response(self, final_state: OrchestratorState, conversation_id: str | None = None) -> str | None:
+        """
+        Generate a final chat response to inform the user about the booking result.
+        
+        Args:
+            final_state: Final state from orchestrator execution
+            conversation_id: Optional conversation ID to continue the conversation
+            
+        Returns:
+            User-friendly response message or None
+        """
+        try:
+            agent_results = final_state.get("agent_results", {})
+            calendar_result = agent_results.get("calendar_agent", {}) or agent_results.get("calendar", {})
+            email_result = agent_results.get("email_agent", {}) or agent_results.get("email", {})
+            
+            # Check if meeting was booked successfully
+            meeting_booked = calendar_result.get("success", False)
+            meeting_details = calendar_result.get("meeting_details", {})
+            
+            # Check if availability was checked but no slots available
+            if calendar_result.get("suggest_alternatives"):
+                available_slots = calendar_result.get("available_slots", [])
+                message = "I checked your calendar, but unfortunately the time slots you requested are not available.\n\n"
+                message += "📅 Availability Check Results:\n"
+                for slot in available_slots:
+                    time_display = slot.get("formatted_time") or slot.get("time", "Unknown time")
+                    if slot.get("available") is False:
+                        message += f"- {time_display}: ❌ Busy (already has a meeting)\n"
+                    elif slot.get("available") is True:
+                        message += f"- {time_display}: ✅ Available\n"
+                    else:
+                        message += f"- {time_display}: ❓ Could not check\n"
+                message += "\nPlease choose a different time, or I can suggest some available slots for you."
+                return message
+            
+            if meeting_booked and meeting_details:
+                # Format meeting details for user
+                contact_name = meeting_details.get("contact_name", "you")
+                # Use formatted time if available, otherwise parse from ISO string
+                formatted_time = meeting_details.get("formatted_start_time")
+                if not formatted_time:
+                    start_time = meeting_details.get("start_time", "")
+                    try:
+                        from datetime import datetime
+                        if start_time:
+                            dt = datetime.fromisoformat(start_time.replace('Z', '+00:00'))
+                            # Format as readable date/time
+                            formatted_time = dt.strftime("%A, %B %d at %I:%M %p")
+                    except:
+                        formatted_time = start_time
+                
+                title = meeting_details.get("title", "Meeting")
+                
+                # Build success message
+                message = f"Great news, {contact_name}! Your meeting has been successfully booked.\n\n"
+                message += f"📅 Meeting Details:\n"
+                message += f"- Title: {title}\n"
+                message += f"- Date & Time: {formatted_time}\n"
+                
+                # Add email status
+                if email_result.get("success"):
+                    message += f"\n✅ A confirmation email has been sent to your email address."
+                else:
+                    message += f"\n⚠️ Note: We couldn't send a confirmation email, but your meeting is confirmed in the calendar."
+                
+                message += f"\n\nWe look forward to meeting with you!"
+                
+                # Update conversation with this final message
+                if conversation_id:
+                    try:
+                        from tenancy.models import Conversation
+                        conversation = Conversation.objects.for_tenant(self.tenant).get(id=conversation_id)
+                        current_transcript = conversation.transcript or ""
+                        new_transcript = f"{current_transcript}\n\nAssistant: {message}"
+                        conversation.transcript = new_transcript
+                        conversation.save(update_fields=['transcript'])
+                    except Exception as e:
+                        logger.warning(f"Failed to update conversation transcript: {e}")
+                
+                return message
+            else:
+                # Meeting booking failed
+                error = calendar_result.get("error", "Unknown error")
+                message = f"I'm sorry, but I wasn't able to book your meeting. {error}\n\n"
+                message += "Please try again or contact support if the issue persists."
+                
+                # Update conversation
+                if conversation_id:
+                    try:
+                        from tenancy.models import Conversation
+                        conversation = Conversation.objects.for_tenant(self.tenant).get(id=conversation_id)
+                        current_transcript = conversation.transcript or ""
+                        new_transcript = f"{current_transcript}\n\nAssistant: {message}"
+                        conversation.transcript = new_transcript
+                        conversation.save(update_fields=['transcript'])
+                    except Exception as e:
+                        logger.warning(f"Failed to update conversation transcript: {e}")
+                
+                return message
+                
+        except Exception as e:
+            logger.error(f"Failed to generate final chat response: {e}", exc_info=True)
+            return None
 
     def _log_execution(self, state: OrchestratorState):
         """Log execution to AgentExecution model."""
@@ -424,7 +591,7 @@ class Orchestrator:
                     "plan": state.get("plan"),
                     "agent_results": state.get("agent_results", {}),
                 },
-                error=state.get("error"),
+                error=state.get("error") or "",  # Use empty string instead of None
                 started_at=state.get("started_at"),
                 completed_at=state.get("completed_at") or timezone.now(),
             )
@@ -467,8 +634,68 @@ class Orchestrator:
                 structured_data = chat_result.get("structured_data", {})
                 structured_data["conversation_id"] = chat_result.get("conversation_id")
                 
+                # Check intent - if it's just a query, return the response without booking
+                intent = structured_data.get("intent", "book_meeting")
+                if intent in ["query", "check_availability"]:
+                    # User is just asking, not booking - return response and check availability if requested
+                    availability_response = None
+                    
+                    # Check availability for any mentioned times
+                    preferred_times = structured_data.get("preferred_times", [])
+                    if not preferred_times:
+                        # Try to extract time from the message
+                        message = input_data.get("message", "").lower()
+                        if "tomorrow" in message:
+                            if "2pm" in message or "2 pm" in message:
+                                preferred_times = ["tomorrow 2pm"]
+                            elif "3pm" in message or "3 pm" in message:
+                                preferred_times = ["tomorrow 3pm"]
+                            else:
+                                preferred_times = ["tomorrow"]
+                    
+                    if preferred_times:
+                        # Check availability and add to response
+                        try:
+                            from agents.calendar_agent import CalendarAgent
+                            calendar_agent = CalendarAgent(tenant=self.tenant)
+                            availability_result = calendar_agent.execute({
+                                "action": "check_availability",
+                                "preferred_times": preferred_times,
+                                "duration_minutes": 30,  # Default 30 minutes
+                            })
+                            if availability_result.get("success"):
+                                available_slots = availability_result.get("available_slots", [])
+                                if available_slots:
+                                    availability_response = "\n\n📅 Availability Check:\n"
+                                    for slot in available_slots:
+                                        if slot.get("available") is True:
+                                            status = "✅ Available"
+                                        elif slot.get("available") is False:
+                                            status = "❌ Busy (already has a meeting)"
+                                        else:
+                                            status = "❓ Could not check"
+                                        
+                                        time_display = slot.get("formatted_time") or slot.get("time", "Unknown time")
+                                        availability_response += f"- {time_display}: {status}\n"
+                        except Exception as e:
+                            logger.warning(f"Failed to check availability: {e}")
+                            availability_response = "\n\n⚠️ I couldn't check the calendar right now, but I can help you book a meeting if you'd like."
+                    
+                    final_response = chat_result.get("response", "")
+                    if availability_response:
+                        final_response += availability_response
+                    
+                    return {
+                        "success": True,
+                        "request_id": request_id,
+                        "status": "query_answered",
+                        "chat_response": final_response,
+                        "conversation_id": chat_result.get("conversation_id"),
+                        "intent": intent,
+                    }
+                
                 # If chat agent needs more info, return early
-                if chat_result.get("needs_more_info", True):
+                if chat_result.get("needs_more_info", True) or not structured_data.get("ready_for_booking", False):
                     return {
                         "success": True,
                         "request_id": request_id,
@@ -525,6 +752,14 @@ class Orchestrator:
             # Run the graph
             final_state = self.graph.invoke(initial_state)
             
+            # If channel is chat, generate a final response to inform the user
+            chat_response = None
+            if channel == "chat":
+                chat_response = self._generate_final_chat_response(
+                    final_state, 
+                    structured_data.get("conversation_id")
+                )
+            
             return {
                 "success": final_state.get("status") == "completed",
                 "request_id": request_id,
@@ -533,6 +768,7 @@ class Orchestrator:
                 "agent_results": final_state.get("agent_results", {}),
                 "error": final_state.get("error"),
                 "conversation_id": structured_data.get("conversation_id"),
+                "chat_response": chat_response,  # Final response to user
             }
 
         except Exception as e:
