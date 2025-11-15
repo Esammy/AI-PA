@@ -124,10 +124,42 @@ class ChatAgent(BaseAgent):
         if not self.conversation or not self.conversation.transcript:
             return []
 
-        # For now, simple approach - in production, use proper message parsing
-        # or store messages separately
+        # Parse transcript into message history
+        # Format: "User: message\nAssistant: response\n\nUser: message2..."
         messages = []
-        # This is a placeholder - in production, parse transcript properly
+        transcript = self.conversation.transcript.strip()
+        
+        # Split by double newlines (message separators) or single newlines with role prefixes
+        parts = transcript.split('\n\n')
+        
+        for part in parts:
+            part = part.strip()
+            if not part:
+                continue
+            
+            # Check if it starts with "User:" or "Assistant:"
+            if part.startswith('User:'):
+                content = part.replace('User:', '').strip()
+                if content:
+                    messages.append({"role": "user", "content": content})
+            elif part.startswith('Assistant:'):
+                content = part.replace('Assistant:', '').strip()
+                if content:
+                    messages.append({"role": "assistant", "content": content})
+            else:
+                # If no prefix, try to split by single newline
+                lines = part.split('\n')
+                for line in lines:
+                    line = line.strip()
+                    if line.startswith('User:'):
+                        content = line.replace('User:', '').strip()
+                        if content:
+                            messages.append({"role": "user", "content": content})
+                    elif line.startswith('Assistant:'):
+                        content = line.replace('Assistant:', '').strip()
+                        if content:
+                            messages.append({"role": "assistant", "content": content})
+        
         return messages
 
     def _build_system_prompt(self) -> str:
@@ -208,22 +240,43 @@ Examples:
         """Generate LLM response for the conversation."""
         system_prompt = self._build_system_prompt()
 
-        # Build conversation context
-        prompt_parts = []
+        # Build conversation context with proper message history
+        # Include recent conversation history (last 10 messages for better context)
+        messages_for_llm = []
+        
+        # Add conversation history (last 10 messages to maintain context)
         if conversation_history:
-            for msg in conversation_history[-5:]:  # Last 5 messages for context
+            for msg in conversation_history[-10:]:  # Last 10 messages for better context
                 role = msg.get("role", "user")
                 content = msg.get("content", "")
-                if role == "user":
-                    prompt_parts.append(f"User: {content}")
-                else:
-                    prompt_parts.append(f"Assistant: {content}")
+                if content.strip():  # Only add non-empty messages
+                    messages_for_llm.append(f"{role.title()}: {content}")
 
-        prompt_parts.append(f"User: {user_message}")
-        prompt_parts.append("Assistant:")
+        # Add current user message
+        messages_for_llm.append(f"User: {user_message}")
+        messages_for_llm.append("Assistant:")
 
-        full_prompt = "\n".join(prompt_parts)
+        # Build full prompt with conversation context
+        conversation_context = "\n".join(messages_for_llm)
+        
+        # Include a reminder about what information we already have
+        context_summary = ""
+        if conversation_history:
+            # Extract key information from history
+            all_text = " ".join([msg.get("content", "") for msg in conversation_history])
+            if any(keyword in all_text.lower() for keyword in ["name is", "my name", "i'm", "i am"]):
+                context_summary += "\nNote: The user has already provided their name in previous messages. "
+            if any(keyword in all_text.lower() for keyword in ["email", "@"]):
+                context_summary += "The user has already provided their email. "
+            if any(keyword in all_text.lower() for keyword in ["meeting", "purpose", "about"]):
+                context_summary += "The user has already discussed the meeting purpose. "
+        
+        full_prompt = f"""{conversation_context}
 
+{context_summary}
+
+Remember: You should NOT ask for information that has already been provided in the conversation above. Use the information from previous messages to avoid repeating questions."""
+        
         # Get LLM response
         llm_response = LLMProviderFactory.generate_with_tracking(
             prompt=full_prompt,

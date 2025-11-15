@@ -106,11 +106,19 @@ Best regards,
 AI Assistant
 """
 
+        # Check if email is configured
+        if not hasattr(settings, 'EMAIL_HOST') or not settings.EMAIL_HOST:
+            logger.warning("Email not configured. Skipping email send. Set EMAIL_HOST in settings to enable email.")
+            return {
+                "success": False,
+                "error": "Email service not configured. Please configure EMAIL_HOST, EMAIL_PORT, and related settings in your Django settings.",
+            }
+        
         try:
             send_mail(
                 subject=subject,
                 message=message,
-                from_email=settings.DEFAULT_FROM_EMAIL or "noreply@example.com",
+                from_email=getattr(settings, 'DEFAULT_FROM_EMAIL', 'noreply@example.com'),
                 recipient_list=[to_email],
                 fail_silently=False,
             )
