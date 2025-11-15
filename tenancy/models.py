@@ -4,6 +4,7 @@ Tenant-aware data models.
 from __future__ import annotations
 
 import uuid
+from datetime import timedelta
 from typing import Optional
 
 from django.core.validators import RegexValidator
@@ -208,6 +209,92 @@ class AgentConfig(TenantAwareModel):
 
     def __str__(self) -> str:
         return f"Agent Config for {self.tenant.name}"
+
+
+class ServiceConnection(TenantAwareModel):
+    """
+    Stores OAuth2 connections to external services (Google Calendar, Gmail, etc.).
+    
+    Allows tenants to connect services optionally during signup/login or anytime after.
+    Agents check this model to determine if they have access to perform operations.
+    """
+
+    SERVICE_GOOGLE_CALENDAR = "google_calendar"
+    SERVICE_GOOGLE_EMAIL = "google_email"
+    SERVICE_OUTLOOK_CALENDAR = "outlook_calendar"
+    SERVICE_OUTLOOK_EMAIL = "outlook_email"
+    
+    SERVICE_CHOICES = [
+        (SERVICE_GOOGLE_CALENDAR, "Google Calendar"),
+        (SERVICE_GOOGLE_EMAIL, "Gmail"),
+        (SERVICE_OUTLOOK_CALENDAR, "Outlook Calendar"),
+        (SERVICE_OUTLOOK_EMAIL, "Outlook Email"),
+    ]
+
+    PROVIDER_GOOGLE = "google"
+    PROVIDER_MICROSOFT = "microsoft"
+    
+    PROVIDER_CHOICES = [
+        (PROVIDER_GOOGLE, "Google"),
+        (PROVIDER_MICROSOFT, "Microsoft"),
+    ]
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    service_type = models.CharField(max_length=50, choices=SERVICE_CHOICES)
+    provider = models.CharField(max_length=50, choices=PROVIDER_CHOICES)
+    
+    # OAuth Tokens (will be encrypted)
+    access_token = models.TextField(blank=True, help_text="Encrypted OAuth access token")
+    refresh_token = models.TextField(blank=True, help_text="Encrypted OAuth refresh token")
+    expires_at = models.DateTimeField(null=True, blank=True, help_text="Access token expiry")
+    
+    # Service Account Info
+    service_account_id = models.CharField(
+        max_length=255,
+        blank=True,
+        help_text="Account identifier (e.g., Google account email)",
+    )
+    calendar_id = models.CharField(
+        max_length=255,
+        blank=True,
+        help_text="Calendar ID (for calendar services, e.g., 'primary')",
+    )
+    
+    # Status
+    is_active = models.BooleanField(default=True)
+    last_refreshed_at = models.DateTimeField(null=True, blank=True)
+    connected_at = models.DateTimeField(default=timezone.now)
+    
+    # Additional data
+    metadata = models.JSONField(default=dict, blank=True)
+
+    objects: TenantScopedManager = TenantScopedManager()
+
+    class Meta:
+        db_table = "service_connections"
+        unique_together = ("tenant", "service_type", "provider")
+        indexes = [
+            models.Index(fields=("tenant", "service_type")),
+            models.Index(fields=("tenant", "is_active")),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.get_service_type_display()} ({self.get_provider_display()}) for {self.tenant.name}"
+
+    @property
+    def is_expired(self) -> bool:
+        """Check if access token is expired."""
+        if not self.expires_at:
+            return True
+        return timezone.now() >= self.expires_at
+
+    @property
+    def needs_refresh(self) -> bool:
+        """Check if token needs refresh (within 5 minutes of expiry)."""
+        if not self.expires_at:
+            return True
+        refresh_threshold = self.expires_at - timedelta(minutes=5)
+        return timezone.now() >= refresh_threshold
 
 
 class UserPreference(TenantAwareModel):

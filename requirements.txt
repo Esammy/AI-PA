@@ -23,3 +23,8 @@ langgraph>=0.2.0
 # Redis for state management
 redis>=5.0.0
 hiredis>=2.2.0
+
+# Google Calendar OAuth2
+google-auth>=2.23.0
+google-api-python-client>=2.100.0
+django-cryptography>=1.1

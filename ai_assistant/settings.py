@@ -2,6 +2,7 @@ import os
 from pathlib import Path
 import environ
 from datetime import timedelta
+import logging
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -11,7 +12,36 @@ env = environ.Env(
 )
 
 # Load environment variables
-environ.Env.read_env(BASE_DIR / '.env')
+# Try multiple locations for .env file
+env_file = BASE_DIR / '.env'
+if not env_file.exists():
+    # Try parent directory
+    env_file = BASE_DIR.parent / '.env'
+
+if env_file.exists():
+    try:
+        environ.Env.read_env(env_file, overwrite=True)
+    except Exception as e:
+        import logging
+        logger = logging.getLogger(__name__)
+        logger.warning(f"Error reading .env file: {e}")
+        # Try to manually load critical variables as fallback
+        try:
+            with open(env_file, 'r') as f:
+                for line in f:
+                    line = line.strip()
+                    if line and not line.startswith('#') and '=' in line:
+                        key, value = line.split('=', 1)
+                        key = key.strip()
+                        value = value.strip().strip('"').strip("'")
+                        if key.startswith('GOOGLE_OAUTH_'):
+                            os.environ[key] = value
+        except Exception as fallback_error:
+            logger.error(f"Fallback .env parsing also failed: {fallback_error}")
+else:
+    import logging
+    logger = logging.getLogger(__name__)
+    logger.warning(f".env file not found at {BASE_DIR / '.env'} or {BASE_DIR.parent / '.env'}")
 
 # Quick-start development settings - unsuitable for production
 # See https://docs.djangoproject.com/en/5.2/howto/deployment/checklist/
@@ -38,6 +68,7 @@ INSTALLED_APPS = [
     'tenancy',
     'llm',
     'agents',
+    'services',
 
     'django.contrib.admin',
     'django.contrib.auth',
@@ -189,3 +220,14 @@ STATIC_URL = 'static/'
 # https://docs.djangoproject.com/en/5.2/ref/settings/#default-auto-field
 
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
+
+# Google OAuth2 Configuration
+# Try to get from environment, with fallback to os.environ (for manual parsing fallback)
+GOOGLE_OAUTH_CLIENT_ID = (env('GOOGLE_OAUTH_CLIENT_ID', default=os.environ.get('GOOGLE_OAUTH_CLIENT_ID', '')) or '').strip()
+GOOGLE_OAUTH_CLIENT_SECRET = (env('GOOGLE_OAUTH_CLIENT_SECRET', default=os.environ.get('GOOGLE_OAUTH_CLIENT_SECRET', '')) or '').strip()
+GOOGLE_OAUTH_REDIRECT_URI = (env('GOOGLE_OAUTH_REDIRECT_URI', default=os.environ.get('GOOGLE_OAUTH_REDIRECT_URI', 'http://localhost:8000/api/v1/services/calendar/google/callback/')) or 'http://localhost:8000/api/v1/services/calendar/google/callback/').strip()
+
+# Log OAuth config status (only in debug mode)
+if DEBUG:
+    logger = logging.getLogger(__name__)
+    logger.debug(f"Google OAuth Config - Client ID: {'SET' if GOOGLE_OAUTH_CLIENT_ID else 'NOT SET'}, Secret: {'SET' if GOOGLE_OAUTH_CLIENT_SECRET else 'NOT SET'}, Redirect: {GOOGLE_OAUTH_REDIRECT_URI}")

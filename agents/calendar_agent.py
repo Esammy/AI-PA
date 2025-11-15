@@ -9,7 +9,7 @@ from typing import Any, Dict
 
 from django.utils import timezone
 
-from tenancy.models import CalendarEvent, Contact
+from tenancy.models import CalendarEvent, Contact, ServiceConnection
 
 from .base_agent import BaseAgent
 
@@ -29,7 +29,57 @@ class CalendarAgent(BaseAgent):
 
     def __init__(self, tenant, **kwargs):
         super().__init__(tenant, **kwargs)
-        # Google Calendar client will be initialized here (Phase 1 - placeholder)
+        self.oauth_service = None
+        self._check_oauth_service()
+
+    def _check_oauth_service(self):
+        """Check if Google OAuth service is available."""
+        try:
+            from services.google_oauth import GoogleOAuthService
+            self.oauth_service = GoogleOAuthService()
+        except ValueError as e:
+            # OAuth credentials not configured - this is expected in development
+            logger.warning(f"Google OAuth service not configured: {e}")
+            self.oauth_service = None
+        except Exception as e:
+            logger.warning(f"Google OAuth service not available: {e}")
+            self.oauth_service = None
+
+    def _check_calendar_access(self) -> tuple[bool, ServiceConnection | None, str | None]:
+        """
+        Check if calendar is connected.
+        
+        Returns:
+            (has_access, service_connection, error_message)
+        """
+        try:
+            service_connection = ServiceConnection.objects.for_tenant(self.tenant).filter(
+                service_type=ServiceConnection.SERVICE_GOOGLE_CALENDAR,
+                provider=ServiceConnection.PROVIDER_GOOGLE,
+                is_active=True,
+            ).first()
+
+            if not service_connection:
+                return (
+                    False,
+                    None,
+                    "Your Google Calendar is not connected. Please connect your calendar to enable meeting scheduling.",
+                )
+
+            # Check if token needs refresh
+            if service_connection.needs_refresh and self.oauth_service:
+                if not self.oauth_service.refresh_access_token(service_connection):
+                    return (
+                        False,
+                        service_connection,
+                        "Failed to refresh calendar access. Please reconnect your Google Calendar.",
+                    )
+
+            return (True, service_connection, None)
+
+        except Exception as e:
+            logger.error(f"Error checking calendar access: {e}", exc_info=True)
+            return (False, None, f"Error checking calendar access: {str(e)}")
 
     def execute(self, input_data: Dict[str, Any], context: Dict[str, Any] | None = None) -> Dict[str, Any]:
         """
@@ -60,11 +110,25 @@ class CalendarAgent(BaseAgent):
         """
         action = input_data.get("action", "book_meeting")
 
+        # Check calendar access first
+        has_access, service_connection, error_message = self._check_calendar_access()
+        
+        if not has_access:
+            return {
+                "success": False,
+                "error": "calendar_not_connected",
+                "message": error_message,
+                "action_required": {
+                    "service": "google_calendar",
+                    "connect_url": "/api/v1/services/calendar/google/connect/",
+                },
+            }
+
         try:
             if action == "check_availability":
-                return self._check_availability(input_data)
+                return self._check_availability(input_data, service_connection)
             elif action == "book_meeting":
-                return self._book_meeting(input_data)
+                return self._book_meeting(input_data, service_connection)
             else:
                 return {
                     "success": False,
@@ -78,29 +142,54 @@ class CalendarAgent(BaseAgent):
                 "error": str(e),
             }
 
-    def _check_availability(self, input_data: Dict[str, Any]) -> Dict[str, Any]:
+    def _check_availability(
+        self, 
+        input_data: Dict[str, Any], 
+        service_connection: ServiceConnection
+    ) -> Dict[str, Any]:
         """Check calendar availability for given time slots."""
         preferred_times = input_data.get("preferred_times", [])
         
-        # Placeholder: In production, query Google Calendar API
-        # For now, return mock availability
-        available_slots = []
-        
-        # Simple logic: assume slots are available if no conflicts
-        # In production, check against Google Calendar
-        for time_pref in preferred_times:
-            # Parse time preference (simplified - in production use proper date parsing)
-            available_slots.append({
-                "time": time_pref,
-                "available": True,  # Placeholder
-            })
+        if not self.oauth_service:
+            # Fallback to placeholder if OAuth service not available
+            return {
+                "success": True,
+                "available_slots": [{"time": t, "available": True} for t in preferred_times],
+                "note": "Using placeholder availability (OAuth service not configured)",
+            }
 
-        return {
-            "success": True,
-            "available_slots": available_slots,
-        }
+        try:
+            calendar_service = self.oauth_service.get_calendar_service(service_connection)
+            calendar_id = self.oauth_service.get_calendar_id(service_connection)
+            
+            available_slots = []
+            
+            # For now, simplified - in production, parse preferred_times and check actual calendar
+            # This is a placeholder implementation
+            for time_pref in preferred_times:
+                # TODO: Parse time_pref and check actual calendar availability
+                available_slots.append({
+                    "time": time_pref,
+                    "available": True,  # Placeholder - check actual calendar
+                })
 
-    def _book_meeting(self, input_data: Dict[str, Any]) -> Dict[str, Any]:
+            return {
+                "success": True,
+                "available_slots": available_slots,
+            }
+
+        except Exception as e:
+            logger.error(f"Failed to check availability: {e}", exc_info=True)
+            return {
+                "success": False,
+                "error": f"Failed to check calendar availability: {str(e)}",
+            }
+
+    def _book_meeting(
+        self, 
+        input_data: Dict[str, Any], 
+        service_connection: ServiceConnection
+    ) -> Dict[str, Any]:
         """Book a meeting in the calendar."""
         contact_name = input_data.get("contact_name", "Guest")
         contact_email = input_data.get("contact_email")
@@ -148,8 +237,21 @@ class CalendarAgent(BaseAgent):
                 },
             )
 
-            # TODO: In production, create event in Google Calendar via API
-            # For now, just store in database
+            # Create event in Google Calendar if OAuth service is available
+            google_event_id = None
+            if self.oauth_service:
+                try:
+                    google_event_id = self._create_google_calendar_event(
+                        service_connection,
+                        calendar_event,
+                        contact_email,
+                    )
+                    if google_event_id:
+                        calendar_event.external_id = google_event_id
+                        calendar_event.save(update_fields=['external_id'])
+                except Exception as e:
+                    logger.error(f"Failed to create Google Calendar event: {e}", exc_info=True)
+                    # Continue even if Google Calendar creation fails - we have DB record
 
             self.log_execution(
                 status="completed",
@@ -208,4 +310,50 @@ class CalendarAgent(BaseAgent):
             "start": start_time,
             "end": end_time,
         }
+
+    def _create_google_calendar_event(
+        self,
+        service_connection: ServiceConnection,
+        calendar_event: CalendarEvent,
+        attendee_email: str | None,
+    ) -> str | None:
+        """
+        Create event in Google Calendar.
+        
+        Returns:
+            Google Calendar event ID or None if failed
+        """
+        try:
+            calendar_service = self.oauth_service.get_calendar_service(service_connection)
+            calendar_id = self.oauth_service.get_calendar_id(service_connection)
+
+            # Format event for Google Calendar API
+            event = {
+                'summary': calendar_event.title,
+                'description': calendar_event.description,
+                'start': {
+                    'dateTime': calendar_event.start_at.isoformat(),
+                    'timeZone': str(calendar_event.timezone),
+                },
+                'end': {
+                    'dateTime': calendar_event.end_at.isoformat(),
+                    'timeZone': str(calendar_event.timezone),
+                },
+            }
+
+            # Add attendees if email provided
+            if attendee_email:
+                event['attendees'] = [{'email': attendee_email}]
+
+            # Create event
+            created_event = calendar_service.events().insert(
+                calendarId=calendar_id,
+                body=event,
+            ).execute()
+
+            return created_event.get('id')
+
+        except Exception as e:
+            logger.error(f"Failed to create Google Calendar event: {e}", exc_info=True)
+            return None
 

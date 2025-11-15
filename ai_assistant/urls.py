@@ -27,4 +27,5 @@ urlpatterns = [
     path('api/v1/llm/', include('llm.urls')),
     path('api/v1/agents/', include('agents.urls')),
     path('api/v1/', include('tenancy.urls')),
+    path('api/v1/services/', include('services.urls')),
 ]
