@@ -28,7 +28,11 @@ hiredis>=2.2.0
 google-auth>=2.23.0
 google-api-python-client>=2.100.0
 django-cryptography>=1.1
+django-encrypted-model-fields>=0.7.0
 
 # Date parsing
 python-dateutil>=2.8.2
 pytz>=2024.1
+
+# Rate limiting
+django-ratelimit>=4.1.0

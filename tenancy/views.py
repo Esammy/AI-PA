@@ -1,6 +1,7 @@
 """
 Views for tenancy app - Agent Configuration.
 """
+import pytz
 from rest_framework import status
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import IsAuthenticated
@@ -216,3 +217,69 @@ def agent_config_preview(request):
         },
         status=status.HTTP_200_OK,
     )
+
+
+@api_view(['GET', 'PUT'])
+@permission_classes([IsAuthenticated])
+def tenant_timezone(request):
+    """
+    Get or update tenant timezone.
+    
+    GET: Returns current timezone
+    PUT: Updates timezone (requires 'timezone' in request body)
+    
+    GET /api/v1/tenancy/timezone/
+    PUT /api/v1/tenancy/timezone/
+    """
+    tenant = getattr(request, 'tenant', None)
+    if not tenant:
+        # Fallback: try to get tenant manually
+        tenant_id = getattr(request, 'tenant_id', None)
+        if tenant_id:
+            from .models import Tenant
+            try:
+                tenant = Tenant.objects.by_external_id(tenant_id).get()
+                request.tenant = tenant
+            except Tenant.DoesNotExist:
+                return Response(
+                    {'error': 'Tenant not found'},
+                    status=status.HTTP_404_NOT_FOUND,
+                )
+    
+    if not tenant:
+        return Response(
+            {'error': 'Tenant not available. Ensure you are authenticated.'},
+            status=status.HTTP_401_UNAUTHORIZED,
+        )
+    
+    if request.method == 'GET':
+        return Response({
+            'timezone': tenant.timezone,
+            'timezone_name': tenant.get_timezone_string(),
+        })
+    
+    # PUT - update timezone
+    new_timezone = request.data.get('timezone', '').strip()
+    if not new_timezone:
+        return Response(
+            {'error': 'timezone is required'},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+    
+    # Validate timezone
+    try:
+        pytz.timezone(new_timezone)
+    except pytz.UnknownTimeZoneError:
+        return Response(
+            {'error': f'Invalid timezone: {new_timezone}. Must be a valid IANA timezone identifier (e.g., "America/New_York", "Europe/London", "Asia/Tokyo").'},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+    
+    tenant.timezone = new_timezone
+    tenant.save(update_fields=['timezone'])
+    
+    return Response({
+        'timezone': tenant.timezone,
+        'timezone_name': tenant.get_timezone_string(),
+        'message': 'Timezone updated successfully',
+    })

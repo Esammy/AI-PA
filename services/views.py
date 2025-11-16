@@ -6,19 +6,45 @@ from __future__ import annotations
 import logging
 from urllib.parse import urlencode
 
+from datetime import timezone as dt_timezone
+
 from django.conf import settings
 from django.shortcuts import redirect
+from django.utils import timezone
 from rest_framework import status
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
+from django.utils.decorators import method_decorator
+from django_ratelimit.decorators import ratelimit
 
 from tenancy.models import ServiceConnection
 
 from .google_oauth import GoogleOAuthService
+from .utils import sign_oauth_state, verify_oauth_state, validate_redirect_url
 
 logger = logging.getLogger(__name__)
+
+
+def _ensure_timezone_aware(dt):
+    """
+    Ensure datetime is timezone-aware.
+    
+    Args:
+        dt: datetime object (may be naive or aware)
+    
+    Returns:
+        timezone-aware datetime or None
+    """
+    if dt is None:
+        return None
+    
+    if timezone.is_naive(dt):
+        # Assume UTC if naive (Google OAuth returns UTC)
+        return timezone.make_aware(dt, dt_timezone.utc)
+    
+    return dt
 
 
 class ServiceStatusView(APIView):
@@ -96,6 +122,7 @@ class GoogleCalendarConnectView(APIView):
 
     permission_classes = [IsAuthenticated]
 
+    @method_decorator(ratelimit(key='ip', rate='10/h', method='GET', block=True))
     def get(self, request):
         """Start OAuth flow."""
         tenant = getattr(request, 'tenant', None)
@@ -120,13 +147,24 @@ class GoogleCalendarConnectView(APIView):
 
         redirect_url = request.query_params.get('redirect_url', '')
         
+        # Validate redirect URL if provided
+        if redirect_url and not validate_redirect_url(redirect_url):
+            return Response(
+                {
+                    'error': 'Invalid redirect URL',
+                    'message': 'The provided redirect URL is not in the allowed whitelist.',
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        
         # Create state parameter with tenant_id (external_id) and redirect_url
         # We use external_id because that's how tenants are identified throughout the system
         state_data = {
             'tenant_id': tenant.external_id,
             'redirect_url': redirect_url,
         }
-        state = urlencode(state_data)
+        # Sign state parameter with HMAC to prevent tampering
+        state = sign_oauth_state(state_data)
 
         try:
             oauth_service = GoogleOAuthService()
@@ -161,6 +199,7 @@ class GoogleCalendarConnectView(APIView):
             )
 
 
+@ratelimit(key='ip', rate='20/h', method='GET', block=True)
 @api_view(['GET'])
 @permission_classes([])  # No authentication required - Google redirects here
 def google_calendar_callback(request):
@@ -191,16 +230,42 @@ def google_calendar_callback(request):
             status=status.HTTP_400_BAD_REQUEST,
         )
 
-    # Parse state to get tenant_id and redirect_url
-    from urllib.parse import parse_qs
-    state_params = parse_qs(state)
-    tenant_id_str = state_params.get('tenant_id', [''])[0]
-    redirect_url = state_params.get('redirect_url', [''])[0]
+    # Verify and parse signed state parameter
+    state_params = verify_oauth_state(state)
+    if not state_params:
+        logger.warning("Invalid or tampered OAuth state parameter")
+        return Response(
+            {'error': 'Invalid or tampered state parameter'},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+    
+    tenant_id_str = state_params.get('tenant_id', '')
+    redirect_url = state_params.get('redirect_url', '')
 
     if not tenant_id_str:
         return Response(
             {'error': 'Invalid state parameter: tenant_id missing'},
             status=status.HTTP_400_BAD_REQUEST,
+        )
+    
+    # Validate redirect URL if provided
+    if redirect_url and not validate_redirect_url(redirect_url):
+        logger.warning(f"Invalid redirect URL in OAuth state: {redirect_url}")
+        return Response(
+            {'error': 'Invalid redirect URL in state parameter'},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+    
+    # Try to get tenant from authenticated user if available (for additional security)
+    authenticated_tenant = getattr(request, 'tenant', None)
+    if authenticated_tenant and tenant_id_str != authenticated_tenant.external_id:
+        logger.warning(
+            f"Tenant mismatch: authenticated={authenticated_tenant.external_id}, "
+            f"state={tenant_id_str}"
+        )
+        return Response(
+            {'error': 'Tenant mismatch - state parameter does not match authenticated user'},
+            status=status.HTTP_403_FORBIDDEN,
         )
 
     # Get tenant from state parameter (not from authentication)
@@ -259,7 +324,7 @@ def google_calendar_callback(request):
             defaults={
                 'access_token': token_data['access_token'],
                 'refresh_token': token_data['refresh_token'],
-                'expires_at': token_data['expires_at'],
+                'expires_at': _ensure_timezone_aware(token_data.get('expires_at')),
                 'service_account_id': token_data['service_account_id'],
                 'is_active': True,
             },
@@ -269,7 +334,7 @@ def google_calendar_callback(request):
             # Update existing connection
             service_connection.access_token = token_data['access_token']
             service_connection.refresh_token = token_data['refresh_token']
-            service_connection.expires_at = token_data['expires_at']
+            service_connection.expires_at = _ensure_timezone_aware(token_data.get('expires_at'))
             service_connection.service_account_id = token_data['service_account_id']
             service_connection.is_active = True
             service_connection.save()

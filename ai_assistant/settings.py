@@ -227,6 +227,81 @@ GOOGLE_OAUTH_CLIENT_ID = (env('GOOGLE_OAUTH_CLIENT_ID', default=os.environ.get('
 GOOGLE_OAUTH_CLIENT_SECRET = (env('GOOGLE_OAUTH_CLIENT_SECRET', default=os.environ.get('GOOGLE_OAUTH_CLIENT_SECRET', '')) or '').strip()
 GOOGLE_OAUTH_REDIRECT_URI = (env('GOOGLE_OAUTH_REDIRECT_URI', default=os.environ.get('GOOGLE_OAUTH_REDIRECT_URI', 'http://localhost:8000/api/v1/services/calendar/google/callback/')) or 'http://localhost:8000/api/v1/services/calendar/google/callback/').strip()
 
+# OAuth Redirect URL Whitelist (for security)
+# URLs in this list are allowed as redirect_url in OAuth state parameter
+# Empty list means all URLs are allowed (development only - not recommended for production)
+OAUTH_REDIRECT_URL_WHITELIST = env.list('OAUTH_REDIRECT_URL_WHITELIST', default=[
+    'http://localhost:3000',  # Development frontend
+    'http://localhost:8000',  # Development backend
+    # Add production URLs here
+])
+
+# Encrypted Model Fields Configuration
+# django-encrypted-model-fields uses FIELD_ENCRYPTION_KEY setting
+# Must be a Fernet key (32 url-safe base64-encoded bytes as a string)
+# Generate a key: python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+FIELD_ENCRYPTION_KEY = env('FIELD_ENCRYPTION_KEY', default='').strip()
+
+if not FIELD_ENCRYPTION_KEY:
+    # Generate a Fernet key for development (NOT for production!)
+    # WARNING: This key will change on each server restart, making previously encrypted data unreadable
+    try:
+        from cryptography.fernet import Fernet
+        # Generate a proper Fernet key (32 bytes, base64-encoded)
+        generated_key_bytes = Fernet.generate_key()
+        FIELD_ENCRYPTION_KEY = generated_key_bytes.decode('utf-8')
+        
+        if DEBUG:
+            logger = logging.getLogger(__name__)
+            logger.warning(
+                "FIELD_ENCRYPTION_KEY not set in environment. Using generated key for development. "
+                "WARNING: This key will change on restart, making encrypted data unreadable! "
+                "Set FIELD_ENCRYPTION_KEY in .env file for production! "
+                "Generate with: python -c \"from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())\""
+            )
+    except ImportError:
+        # Fallback if cryptography not available (shouldn't happen as it's a dependency)
+        import secrets
+        import base64
+        # Generate 32 random bytes and base64 encode them (url-safe)
+        key_bytes = secrets.token_bytes(32)
+        FIELD_ENCRYPTION_KEY = base64.urlsafe_b64encode(key_bytes).decode('utf-8')
+        
+        if DEBUG:
+            logger = logging.getLogger(__name__)
+            logger.warning(
+                "FIELD_ENCRYPTION_KEY not set and cryptography not available. "
+                "Using fallback key generation. This is not recommended!"
+            )
+else:
+    # Validate the provided key format
+    try:
+        from cryptography.fernet import Fernet
+        # Try to create a Fernet instance with the key to validate it
+        Fernet(FIELD_ENCRYPTION_KEY.encode('utf-8'))
+    except (ValueError, ImportError) as e:
+        if DEBUG:
+            logger = logging.getLogger(__name__)
+            logger.error(
+                f"FIELD_ENCRYPTION_KEY is invalid: {e}. "
+                "Generate a valid key with: python -c \"from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())\""
+            )
+        # Don't raise here - let the package raise the error with a clearer message
+
+# Default timezone for new tenants (if not specified)
+# Must be a valid IANA timezone identifier
+DEFAULT_TIMEZONE = env('DEFAULT_TIMEZONE', default='UTC').strip()
+
+# Validate default timezone
+try:
+    import pytz
+    pytz.timezone(DEFAULT_TIMEZONE)
+except (pytz.UnknownTimeZoneError, ImportError) as e:
+    import logging
+    logger = logging.getLogger(__name__)
+    logger.warning(f"Invalid DEFAULT_TIMEZONE '{DEFAULT_TIMEZONE}', using UTC. Error: {e}")
+    DEFAULT_TIMEZONE = 'UTC'
+
 # Log OAuth config status (only in debug mode)
 if DEBUG:
     logger = logging.getLogger(__name__)

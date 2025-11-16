@@ -3,13 +3,20 @@ Tenant-aware data models.
 """
 from __future__ import annotations
 
+import logging
 import uuid
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone as dt_timezone
 from typing import Optional
 
+import pytz
 from django.core.validators import RegexValidator
 from django.db import models
 from django.utils import timezone
+from encrypted_model_fields.fields import EncryptedCharField, EncryptedTextField
+
+from .validators import validate_timezone
+
+logger = logging.getLogger(__name__)
 
 
 class TimeStampedModel(models.Model):
@@ -65,6 +72,12 @@ class Tenant(TimeStampedModel):
     )
     primary_contact_email = models.EmailField(blank=True)
     is_active = models.BooleanField(default=True)
+    timezone = models.CharField(
+        max_length=64,
+        default='UTC',
+        help_text="IANA timezone identifier (e.g., 'America/New_York', 'Africa/Lagos', 'UTC')",
+        validators=[validate_timezone],
+    )
     metadata = models.JSONField(default=dict, blank=True)
 
     objects = TenantAccountQuerySet.as_manager()
@@ -75,6 +88,35 @@ class Tenant(TimeStampedModel):
 
     def __str__(self) -> str:
         return self.name
+    
+    def get_timezone(self) -> pytz.timezone:
+        """
+        Get pytz timezone object for this tenant.
+        
+        Returns:
+            pytz.timezone object, defaults to UTC if invalid
+        """
+        try:
+            return pytz.timezone(self.timezone)
+        except (pytz.UnknownTimeZoneError, AttributeError, TypeError) as e:
+            logger.warning(
+                f"Invalid timezone '{self.timezone}' for tenant {self.id}, defaulting to UTC. Error: {e}"
+            )
+            return pytz.UTC
+    
+    def get_timezone_string(self) -> str:
+        """
+        Get timezone string, validated.
+        
+        Returns:
+            Valid IANA timezone string, defaults to 'UTC'
+        """
+        try:
+            # Validate by trying to get timezone object
+            tz = pytz.timezone(self.timezone)
+            return tz.zone
+        except (pytz.UnknownTimeZoneError, AttributeError, TypeError):
+            return 'UTC'
 
 
 class TenantAwareModel(TimeStampedModel):
@@ -243,9 +285,9 @@ class ServiceConnection(TenantAwareModel):
     service_type = models.CharField(max_length=50, choices=SERVICE_CHOICES)
     provider = models.CharField(max_length=50, choices=PROVIDER_CHOICES)
     
-    # OAuth Tokens (will be encrypted)
-    access_token = models.TextField(blank=True, help_text="Encrypted OAuth access token")
-    refresh_token = models.TextField(blank=True, help_text="Encrypted OAuth refresh token")
+    # OAuth Tokens (encrypted at rest)
+    access_token = EncryptedTextField(blank=True, help_text="Encrypted OAuth access token")
+    refresh_token = EncryptedTextField(blank=True, help_text="Encrypted OAuth refresh token")
     expires_at = models.DateTimeField(null=True, blank=True, help_text="Access token expiry")
     
     # Service Account Info
@@ -286,14 +328,24 @@ class ServiceConnection(TenantAwareModel):
         """Check if access token is expired."""
         if not self.expires_at:
             return True
-        return timezone.now() >= self.expires_at
+        # Ensure expires_at is timezone-aware (defensive check for existing data)
+        expires_at = self.expires_at
+        if timezone.is_naive(expires_at):
+            # Convert naive datetime to timezone-aware (assume UTC)
+            expires_at = timezone.make_aware(expires_at, dt_timezone.utc)
+        return timezone.now() >= expires_at
 
     @property
     def needs_refresh(self) -> bool:
         """Check if token needs refresh (within 5 minutes of expiry)."""
         if not self.expires_at:
             return True
-        refresh_threshold = self.expires_at - timedelta(minutes=5)
+        # Ensure expires_at is timezone-aware (defensive check for existing data)
+        expires_at = self.expires_at
+        if timezone.is_naive(expires_at):
+            # Convert naive datetime to timezone-aware (assume UTC)
+            expires_at = timezone.make_aware(expires_at, dt_timezone.utc)
+        refresh_threshold = expires_at - timedelta(minutes=5)
         return timezone.now() >= refresh_threshold
 
 
@@ -417,7 +469,12 @@ class CalendarEvent(TenantAwareModel):
     description = models.TextField(blank=True)
     start_at = models.DateTimeField()
     end_at = models.DateTimeField()
-    timezone = models.CharField(max_length=64, default="UTC")
+    timezone = models.CharField(
+        max_length=64,
+        default="UTC",
+        help_text="IANA timezone identifier for this event",
+        validators=[validate_timezone],
+    )
     organizer_email = models.EmailField(blank=True)
     status = models.CharField(max_length=32, choices=STATUS_CHOICES, default=STATUS_SCHEDULED)
     location = models.CharField(max_length=255, blank=True)
@@ -432,6 +489,46 @@ class CalendarEvent(TenantAwareModel):
             models.Index(fields=("tenant", "start_at")),
             models.Index(fields=("tenant", "external_id")),
         ]
+    
+    def save(self, *args, **kwargs):
+        """Ensure timezone is valid before saving."""
+        # Validate timezone
+        try:
+            pytz.timezone(self.timezone)
+        except (pytz.UnknownTimeZoneError, AttributeError, TypeError):
+            # Use tenant timezone as fallback
+            if hasattr(self, 'tenant') and self.tenant:
+                self.timezone = self.tenant.get_timezone_string()
+            else:
+                self.timezone = 'UTC'
+        
+        super().save(*args, **kwargs)
+    
+    def get_local_start_time(self) -> datetime:
+        """
+        Get start time in event's timezone.
+        
+        Returns:
+            Timezone-aware datetime in event's timezone
+        """
+        try:
+            event_tz = pytz.timezone(self.timezone)
+        except pytz.UnknownTimeZoneError:
+            event_tz = pytz.UTC
+        return self.start_at.astimezone(event_tz)
+    
+    def get_local_end_time(self) -> datetime:
+        """
+        Get end time in event's timezone.
+        
+        Returns:
+            Timezone-aware datetime in event's timezone
+        """
+        try:
+            event_tz = pytz.timezone(self.timezone)
+        except pytz.UnknownTimeZoneError:
+            event_tz = pytz.UTC
+        return self.end_at.astimezone(event_tz)
 
 
 class AgentExecution(TenantAwareModel):

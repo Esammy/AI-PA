@@ -4,10 +4,13 @@ Calendar Agent - Handles Google Calendar integration for meeting scheduling.
 from __future__ import annotations
 
 import logging
+import time
 from datetime import datetime, timedelta, timezone as dt_timezone
 from typing import Any, Dict
 import pytz
 
+from django.db import transaction
+from django.db.utils import OperationalError
 from django.utils import timezone
 
 from tenancy.models import CalendarEvent, Contact, ServiceConnection
@@ -48,18 +51,64 @@ class CalendarAgent(BaseAgent):
     
     def _get_user_timezone(self) -> pytz.timezone:
         """
-        Get the user's timezone. Defaults to Africa/Lagos (Nigeria, UTC+1).
+        Get the user's timezone from tenant settings.
         
         Returns:
-            pytz timezone object
+            pytz timezone object, defaults to UTC if unavailable
         """
-        # TODO: Get timezone from tenant settings or user preferences
-        # For now, default to Nigeria (Africa/Lagos, UTC+1)
         try:
-            return pytz.timezone("Africa/Lagos")
-        except:
-            # Fallback to UTC if timezone not found
+            # Get timezone from tenant
+            if hasattr(self, 'tenant') and self.tenant:
+                tenant_tz = self.tenant.get_timezone()
+                if tenant_tz:
+                    return tenant_tz
+        except Exception as e:
+            logger.warning(f"Failed to get tenant timezone: {e}", exc_info=True)
+        
+        # Fallback to default from settings
+        try:
+            from django.conf import settings
+            default_tz_str = getattr(settings, 'DEFAULT_TIMEZONE', 'UTC')
+            return pytz.timezone(default_tz_str)
+        except (pytz.UnknownTimeZoneError, AttributeError) as e:
+            logger.error(f"Invalid default timezone in settings: {e}", exc_info=True)
             return pytz.UTC
+    
+    def _handle_dst_transition(self, naive_dt: datetime, tz: pytz.timezone) -> datetime:
+        """
+        Handle DST transitions for naive datetime.
+        
+        Handles:
+        - AmbiguousTimeError: When clock is set back (fall DST transition)
+        - NonExistentTimeError: When clock is set forward (spring DST transition)
+        
+        Args:
+            naive_dt: Naive datetime (no timezone info)
+            tz: pytz timezone object
+        
+        Returns:
+            Timezone-aware datetime
+        """
+        try:
+            # Try to localize - pytz will handle DST automatically if unambiguous
+            return tz.localize(naive_dt, is_dst=None)
+        except pytz.AmbiguousTimeError:
+            # Ambiguous time (e.g., 2 AM occurs twice during fall DST transition)
+            # Default to DST (first occurrence, is_dst=True)
+            logger.warning(
+                f"Ambiguous time {naive_dt} in {tz.zone} during DST transition, "
+                "using DST (first occurrence)"
+            )
+            return tz.localize(naive_dt, is_dst=True)
+        except pytz.NonExistentTimeError:
+            # Non-existent time (e.g., 2 AM doesn't exist during spring DST transition)
+            # Move forward by 1 hour to next valid time
+            logger.warning(
+                f"Non-existent time {naive_dt} in {tz.zone} during DST transition, "
+                "adjusting forward by 1 hour"
+            )
+            adjusted_dt = naive_dt + timedelta(hours=1)
+            return tz.localize(adjusted_dt, is_dst=None)
     
     def _parse_time_in_user_timezone(self, time_str: str, base_date: datetime | None = None) -> datetime | None:
         """
@@ -73,12 +122,21 @@ class CalendarAgent(BaseAgent):
             Timezone-aware datetime in UTC, or None if parsing fails
         """
         try:
+            # Basic input validation
+            if not time_str or not isinstance(time_str, str):
+                logger.warning(f"Invalid time string: {time_str}")
+                return None
+            if len(time_str) > 200:
+                logger.warning(f"Time string too long: {len(time_str)} characters")
+                return None
             user_tz = self._get_user_timezone()
             time_str_lower = time_str.lower()
             
             # Get base date in user's timezone
+            # Capture current time ONCE and derive base_date from it
+            current_time = timezone.now()
             if base_date is None:
-                base_date = timezone.now().astimezone(user_tz)
+                base_date = current_time.astimezone(user_tz)
             else:
                 base_date = base_date.astimezone(user_tz)
             
@@ -139,7 +197,8 @@ class CalendarAgent(BaseAgent):
                 try:
                     parsed = parser.parse(time_str, default=target_date)
                     if timezone.is_naive(parsed):
-                        parsed = user_tz.localize(parsed)
+                        # Use DST-aware localization
+                        parsed = self._handle_dst_transition(parsed.replace(tzinfo=None), user_tz)
                     else:
                         parsed = parsed.astimezone(user_tz)
                     return parsed.astimezone(dt_timezone.utc)
@@ -151,7 +210,8 @@ class CalendarAgent(BaseAgent):
             # First, get a naive datetime by replacing the time components
             # We need to work with the date components only (year, month, day) in the user's timezone
             naive_target = target_date.replace(tzinfo=None).replace(hour=hour, minute=minute, second=0, microsecond=0)
-            target_datetime = user_tz.localize(naive_target)
+            # Use DST-aware localization
+            target_datetime = self._handle_dst_transition(naive_target, user_tz)
             
             # Convert to UTC for storage
             return target_datetime.astimezone(dt_timezone.utc)
@@ -337,6 +397,7 @@ class CalendarAgent(BaseAgent):
                         "available": is_available,
                         "start_time": start_time_utc.isoformat(),
                         "end_time": end_time_utc.isoformat(),
+                        "timezone": self._get_user_timezone().zone,
                     })
                     
                 except Exception as e:
@@ -364,14 +425,34 @@ class CalendarAgent(BaseAgent):
         input_data: Dict[str, Any], 
         service_connection: ServiceConnection
     ) -> Dict[str, Any]:
-        """Book a meeting in the calendar."""
+        """
+        Book a meeting in the calendar with transaction safety and proper error handling.
+        
+        This method:
+        1. Uses database transactions with select_for_update to prevent double bookings
+        2. Creates Google Calendar event FIRST to prevent orphaned database records
+        3. Creates database event only after Google Calendar success
+        4. Cleans up Google Calendar event if database creation fails
+        """
         contact_name = input_data.get("contact_name", "Guest")
         contact_email = input_data.get("contact_email")
         meeting_purpose = input_data.get("meeting_purpose", "Meeting")
         preferred_times = input_data.get("preferred_times", [])
         duration_minutes = input_data.get("duration_minutes", 30)
 
-        # Get or create contact
+        # Validate duration input
+        if not isinstance(duration_minutes, int) or duration_minutes <= 0:
+            return {
+                "success": False,
+                "error": "Invalid duration. Must be a positive integer.",
+            }
+        if duration_minutes > 1440:
+            return {
+                "success": False,
+                "error": "Duration cannot exceed 24 hours.",
+            }
+
+        # Get or create contact (outside transaction for simplicity)
         contact = None
         if contact_email:
             try:
@@ -385,116 +466,154 @@ class CalendarAgent(BaseAgent):
                     source=Contact.SOURCE_WEB,
                 )
 
-        # Determine meeting time, checking actual calendar availability
-        meeting_time = self._determine_meeting_time(preferred_times, duration_minutes, service_connection)
-
-        if not meeting_time:
-            return {
-                "success": False,
-                "error": "Could not find available time slot. Please try a different time.",
-            }
-        
-        # Double-check availability before booking (safety check)
-        if service_connection:
-            is_available = self._check_time_slot_available(
-                service_connection,
-                meeting_time["start"],
-                meeting_time["end"],
-            )
-            
-            if not is_available:
-                # Try to find alternative time
-                logger.warning(f"Requested time slot {meeting_time['start']} is not available, finding alternative")
-                meeting_time = self._determine_meeting_time(
-                    [],  # No preferred times, find any available slot
-                    duration_minutes,
-                    service_connection,
+        # Use database transaction with locking to prevent concurrent bookings
+        try:
+            with transaction.atomic():
+                # Lock service connection to prevent concurrent access
+                # This ensures only one booking can proceed at a time for this calendar
+                locked_service_connection = ServiceConnection.objects.select_for_update().get(
+                    id=service_connection.id
                 )
                 
+                # Determine meeting time, checking actual calendar availability
+                meeting_time = self._determine_meeting_time(
+                    preferred_times, 
+                    duration_minutes, 
+                    locked_service_connection
+                )
+
                 if not meeting_time:
                     return {
                         "success": False,
-                        "error": "The requested time slot is not available, and we couldn't find an alternative. Please try a different time.",
+                        "error": "Could not find available time slot. Please try a different time or contact support.",
+                        "suggest_alternatives": True,
+                    }
+                
+                # Double-check availability WITHIN transaction
+                # This is critical - we check again after acquiring the lock
+                is_available = self._check_time_slot_available(
+                    locked_service_connection,
+                    meeting_time["start"],
+                    meeting_time["end"],
+                )
+                
+                if not is_available:
+                    # Try to find alternative time
+                    logger.warning(f"Time slot {meeting_time['start']} is not available, finding alternative")
+                    meeting_time = self._determine_meeting_time(
+                        [],  # No preferred times, find any available slot
+                        duration_minutes,
+                        locked_service_connection,
+                    )
+                    
+                    if not meeting_time:
+                        return {
+                            "success": False,
+                            "error": "The requested time slot is not available, and we couldn't find an alternative. Please try a different time.",
+                            "suggest_alternatives": True,
+                        }
+
+                # Prepare event data
+                user_tz = self._get_user_timezone()
+                tz_string = user_tz.zone
+                event_title = f"Meeting with {contact_name}: {meeting_purpose}"
+                event_description = meeting_purpose
+
+                # CRITICAL: Create Google Calendar event FIRST
+                # This prevents orphaned database records if Google Calendar creation fails
+                google_event_id = None
+                if self.oauth_service:
+                    try:
+                        google_event_id = self._create_google_calendar_event_direct(
+                            locked_service_connection,
+                            event_title,
+                            event_description,
+                            meeting_time["start"],
+                            meeting_time["end"],
+                            contact_email,
+                            tz_string,
+                        )
+                        
+                        if not google_event_id:
+                            return {
+                                "success": False,
+                                "error": "Failed to create event in Google Calendar. Please try again.",
+                            }
+                            
+                    except Exception as e:
+                        logger.error(f"Failed to create Google Calendar event: {e}", exc_info=True)
+                        return {
+                            "success": False,
+                            "error": f"Failed to create event in Google Calendar: {str(e)}. Please try again.",
+                        }
+                else:
+                    # No OAuth service - can't create Google Calendar event
+                    return {
+                        "success": False,
+                        "error": "Google Calendar is not connected. Please connect your Google Calendar first.",
                     }
 
-        # Create calendar event in database
-        try:
-            # Get user timezone for calendar event
-            user_tz = self._get_user_timezone()
-            tz_string = user_tz.zone  # e.g., "Africa/Lagos"
-            
-            calendar_event = CalendarEvent.objects.create(
-                tenant=self.tenant,
-                title=f"Meeting with {contact_name}: {meeting_purpose}",
-                description=meeting_purpose,
-                start_at=meeting_time["start"],
-                end_at=meeting_time["end"],
-                timezone=tz_string,  # Store user's timezone
-                organizer_email=self.tenant.primary_contact_email or "",
-                status=CalendarEvent.STATUS_SCHEDULED,
-                attendees=[contact_email] if contact_email else [],
-                metadata={
-                    "contact_name": contact_name,
-                    "contact_id": str(contact.id) if contact else None,
-                },
-            )
-
-            # Create event in Google Calendar if OAuth service is available
-            google_event_id = None
-            google_calendar_error = None
-            if self.oauth_service:
+                # Only create database event AFTER Google Calendar success
                 try:
-                    google_event_id = self._create_google_calendar_event(
-                        service_connection,
-                        calendar_event,
-                        contact_email,
+                    calendar_event = CalendarEvent.objects.create(
+                        tenant=self.tenant,
+                        title=event_title,
+                        description=event_description,
+                        start_at=meeting_time["start"],  # UTC datetime
+                        end_at=meeting_time["end"],  # UTC datetime
+                        timezone=tz_string,  # Always set from tenant timezone
+                        external_id=google_event_id,  # Set immediately
+                        organizer_email=self.tenant.primary_contact_email or "",
+                        status=CalendarEvent.STATUS_SCHEDULED,
+                        attendees=[contact_email] if contact_email else [],
+                        metadata={
+                            "contact_name": contact_name,
+                            "contact_id": str(contact.id) if contact else None,
+                        },
                     )
-                    if google_event_id:
-                        calendar_event.external_id = google_event_id
-                        calendar_event.save(update_fields=['external_id'])
-                        logger.info(f"Successfully created Google Calendar event: {google_event_id}")
-                    else:
-                        google_calendar_error = "Failed to create event in Google Calendar (no event ID returned)"
-                        logger.error(google_calendar_error)
                 except Exception as e:
-                    google_calendar_error = f"Failed to create Google Calendar event: {str(e)}"
-                    logger.error(f"Failed to create Google Calendar event: {e}", exc_info=True)
-            else:
-                google_calendar_error = "Google Calendar OAuth service not available"
+                    # Database creation failed - cleanup Google Calendar event
+                    logger.error(f"Failed to create database event after Google Calendar success: {e}", exc_info=True)
+                    if google_event_id and self.oauth_service:
+                        try:
+                            self._delete_google_calendar_event(locked_service_connection, google_event_id)
+                            logger.info(f"Cleaned up orphaned Google Calendar event: {google_event_id}")
+                        except Exception as cleanup_error:
+                            logger.error(f"Failed to cleanup Google Calendar event: {cleanup_error}", exc_info=True)
+                    
+                    return {
+                        "success": False,
+                        "error": f"Failed to save meeting to database: {str(e)}. Please try again.",
+                    }
 
-            # If Google Calendar creation failed, this is a problem - the event won't be in the actual calendar
-            # We require Google Calendar event creation to succeed if OAuth service is available
-            if not google_event_id:
-                if self.oauth_service:
-                    # OAuth service is available but event creation failed
-                    error_msg = f"Meeting was created in our system but failed to create in Google Calendar: {google_calendar_error or 'Unknown error'}. Please try again or contact support."
-                else:
-                    # OAuth service not available
-                    error_msg = "Google Calendar is not connected. Please connect your Google Calendar first."
+                # Format meeting details with timezone-aware display
+                formatted_start = self._format_time_for_user(calendar_event.start_at)
+                formatted_end = self._format_time_for_user(calendar_event.end_at)
                 
-                # Return error - we can't proceed without actual calendar event
-                return {
-                    "success": False,
-                    "error": error_msg,
-                    "meeting_details": {
+                self.log_execution(
+                    status="completed",
+                    input_data=input_data,
+                    output_data={
                         "event_id": str(calendar_event.id),
-                        "start_time": calendar_event.start_at.isoformat(),
-                        "end_time": calendar_event.end_at.isoformat(),
-                        "title": calendar_event.title,
-                        "note": "Event created in database but not in Google Calendar",
+                        "google_event_id": google_event_id,
+                        "meeting_details": {
+                            "event_id": str(calendar_event.id),
+                            "google_event_id": google_event_id,
+                            "start_time": calendar_event.start_at.isoformat(),
+                            "end_time": calendar_event.end_at.isoformat(),
+                            "formatted_start_time": formatted_start,
+                            "formatted_end_time": formatted_end,
+                            "title": calendar_event.title,
+                            "contact_name": contact_name,
+                            "contact_email": contact_email,
+                            "purpose": meeting_purpose,
+                        },
                     },
-                }
+                )
 
-            # Format meeting details with timezone-aware display
-            formatted_start = self._format_time_for_user(calendar_event.start_at)
-            formatted_end = self._format_time_for_user(calendar_event.end_at)
-            
-            self.log_execution(
-                status="completed",
-                input_data=input_data,
-                output_data={
-                    "event_id": str(calendar_event.id),
-                    "google_event_id": google_event_id,
+                # Return success response
+                return {
+                    "success": True,
                     "meeting_details": {
                         "event_id": str(calendar_event.id),
                         "google_event_id": google_event_id,
@@ -507,29 +626,16 @@ class CalendarAgent(BaseAgent):
                         "contact_email": contact_email,
                         "purpose": meeting_purpose,
                     },
-                },
-            )
+                }
 
-            # Format meeting details with timezone-aware display
-            formatted_start = self._format_time_for_user(calendar_event.start_at)
-            formatted_end = self._format_time_for_user(calendar_event.end_at)
-            
+        except OperationalError as e:
+            # Database locking error - retry might help
+            logger.error(f"Database operational error during booking: {e}", exc_info=True)
             return {
-                "success": True,
-                "meeting_details": {
-                    "event_id": str(calendar_event.id),
-                    "google_event_id": google_event_id,  # Include Google Calendar event ID
-                    "start_time": calendar_event.start_at.isoformat(),
-                    "end_time": calendar_event.end_at.isoformat(),
-                    "formatted_start_time": formatted_start,
-                    "formatted_end_time": formatted_end,
-                    "title": calendar_event.title,
-                    "contact_name": contact_name,
-                    "contact_email": contact_email,
-                    "purpose": meeting_purpose,
-                },
+                "success": False,
+                "error": "Database is busy. Please try again in a moment.",
+                "retry_suggested": True,
             }
-
         except Exception as e:
             logger.error(f"Failed to create calendar event: {e}", exc_info=True)
             return {
@@ -607,10 +713,29 @@ class CalendarAgent(BaseAgent):
                         evt_end = parser.isoparse(event_end_str)
                         
                         # Ensure timezone-aware and convert to UTC for comparison
-                        if timezone.is_naive(evt_start):
-                            evt_start = timezone.make_aware(evt_start)
-                        if timezone.is_naive(evt_end):
-                            evt_end = timezone.make_aware(evt_end)
+                        if timezone.is_naive(evt_start) or timezone.is_naive(evt_end):
+                            # Try to get timezone from event
+                            event_tz_str = event.get('start', {}).get('timeZone') or event.get('end', {}).get('timeZone')
+                            if event_tz_str:
+                                try:
+                                    event_tz = pytz.timezone(event_tz_str)
+                                    # Localize both start and end if they're naive
+                                    if timezone.is_naive(evt_start):
+                                        evt_start = event_tz.localize(evt_start.replace(tzinfo=None))
+                                    if timezone.is_naive(evt_end):
+                                        evt_end = event_tz.localize(evt_end.replace(tzinfo=None))
+                                except (pytz.UnknownTimeZoneError, AttributeError):
+                                    # Fallback to UTC if timezone invalid
+                                    if timezone.is_naive(evt_start):
+                                        evt_start = timezone.make_aware(evt_start, dt_timezone.utc)
+                                    if timezone.is_naive(evt_end):
+                                        evt_end = timezone.make_aware(evt_end, dt_timezone.utc)
+                            else:
+                                # No timezone info, default to UTC
+                                if timezone.is_naive(evt_start):
+                                    evt_start = timezone.make_aware(evt_start, dt_timezone.utc)
+                                if timezone.is_naive(evt_end):
+                                    evt_end = timezone.make_aware(evt_end, dt_timezone.utc)
                         
                         # Convert all to UTC for consistent comparison
                         evt_start_utc = evt_start.astimezone(dt_timezone.utc)
@@ -700,7 +825,8 @@ class CalendarAgent(BaseAgent):
                         base_date = timezone.now().astimezone(user_tz) + timedelta(days=days_ahead)
                         # Make naive before localizing
                         naive_time = base_date.replace(tzinfo=None).replace(hour=hour, minute=0, second=0, microsecond=0)
-                        local_time = user_tz.localize(naive_time)
+                        # Use DST-aware localization
+                        local_time = self._handle_dst_transition(naive_time, user_tz)
                         # Convert to UTC
                         start_time_utc = local_time.astimezone(dt_timezone.utc)
                         end_time_utc = start_time_utc + timedelta(minutes=duration_minutes)
@@ -716,12 +842,20 @@ class CalendarAgent(BaseAgent):
                         logger.warning(f"Error checking slot: {e}")
                         continue
         
-        # Fallback: return tomorrow 2pm in user's timezone if no availability check possible
+        # If we have calendar access but no slots found, return None
+        if service_connection:
+            logger.warning("No available time slots found in next 7 days")
+            return None
+        
+        # Only use fallback if service_connection is None (no calendar access)
+        # This allows booking without calendar connection
+        logger.info("No calendar access, using default time")
         user_tz = self._get_user_timezone()
         base_date = timezone.now().astimezone(user_tz) + timedelta(days=1)
         # Make naive before localizing
         naive_time = base_date.replace(tzinfo=None).replace(hour=14, minute=0, second=0, microsecond=0)
-        local_time = user_tz.localize(naive_time)
+        # Use DST-aware localization
+        local_time = self._handle_dst_transition(naive_time, user_tz)
         start_time_utc = local_time.astimezone(dt_timezone.utc)
         end_time_utc = start_time_utc + timedelta(minutes=duration_minutes)
         
@@ -730,14 +864,30 @@ class CalendarAgent(BaseAgent):
             "end": end_time_utc,
         }
 
-    def _create_google_calendar_event(
+    def _create_google_calendar_event_direct(
         self,
         service_connection: ServiceConnection,
-        calendar_event: CalendarEvent,
+        title: str,
+        description: str,
+        start_time: datetime,
+        end_time: datetime,
         attendee_email: str | None,
+        tz_str: str | None = None,
     ) -> str | None:
         """
-        Create event in Google Calendar.
+        Create Google Calendar event directly without requiring CalendarEvent object.
+        
+        This method is used when we need to create the Google Calendar event BEFORE
+        creating the database record, to prevent orphaned database records.
+        
+        Args:
+            service_connection: ServiceConnection for Google Calendar
+            title: Event title
+            description: Event description
+            start_time: Start datetime (timezone-aware, UTC)
+            end_time: End datetime (timezone-aware, UTC)
+            attendee_email: Optional attendee email
+            tz_str: Optional timezone string (IANA), defaults to user's timezone
         
         Returns:
             Google Calendar event ID or None if failed
@@ -747,33 +897,41 @@ class CalendarAgent(BaseAgent):
             calendar_id = self.oauth_service.get_calendar_id(service_connection)
 
             # Ensure datetimes are timezone-aware
-            start_time = calendar_event.start_at
-            end_time = calendar_event.end_at
-            
             if timezone.is_naive(start_time):
                 start_time = timezone.make_aware(start_time)
             if timezone.is_naive(end_time):
                 end_time = timezone.make_aware(end_time)
             
-            # Get timezone string (use event timezone or default to user's timezone)
-            tz_str = calendar_event.timezone or self._get_user_timezone().zone
+            # Get timezone string (use provided or default to user's timezone)
+            if not tz_str:
+                tz_str = self._get_user_timezone().zone
             
-            # Format as RFC3339 for Google Calendar API
-            # Google Calendar expects: YYYY-MM-DDTHH:MM:SS+HH:MM or YYYY-MM-DDTHH:MM:SSZ
-            # Convert to UTC first for consistent formatting
-            start_time_utc = start_time.astimezone(dt_timezone.utc)
-            end_time_utc = end_time.astimezone(dt_timezone.utc)
+            # Validate timezone
+            try:
+                user_tz = pytz.timezone(tz_str)
+            except pytz.UnknownTimeZoneError:
+                logger.error(f"Invalid timezone '{tz_str}', defaulting to UTC")
+                user_tz = pytz.UTC
+                tz_str = 'UTC'
             
-            # Format as RFC3339 with Z suffix for UTC
-            start_rfc3339 = start_time_utc.strftime('%Y-%m-%dT%H:%M:%SZ')
-            end_rfc3339 = end_time_utc.strftime('%Y-%m-%dT%H:%M:%SZ')
+            # Convert UTC times to local timezone for Google Calendar
+            start_time_local = start_time.astimezone(user_tz)
+            end_time_local = end_time.astimezone(user_tz)
             
-            logger.info(f"Formatted datetime - Start: {start_rfc3339}, End: {end_rfc3339}, Timezone: {tz_str}")
-
+            # Format as RFC3339 with timezone offset
+            start_rfc3339 = start_time_local.strftime('%Y-%m-%dT%H:%M:%S%z')
+            end_rfc3339 = end_time_local.strftime('%Y-%m-%dT%H:%M:%S%z')
+            
+            # Fix timezone offset format (from +0100 to +01:00)
+            if len(start_rfc3339) == 25 and start_rfc3339[-5] in ['+', '-']:
+                start_rfc3339 = f"{start_rfc3339[:-2]}:{start_rfc3339[-2:]}"
+            if len(end_rfc3339) == 25 and end_rfc3339[-5] in ['+', '-']:
+                end_rfc3339 = f"{end_rfc3339[:-2]}:{end_rfc3339[-2:]}"
+            
             # Format event for Google Calendar API
             event = {
-                'summary': calendar_event.title,
-                'description': calendar_event.description or '',
+                'summary': title,
+                'description': description or '',
                 'start': {
                     'dateTime': start_rfc3339,
                     'timeZone': tz_str,
@@ -789,8 +947,7 @@ class CalendarAgent(BaseAgent):
                 event['attendees'] = [{'email': attendee_email}]
 
             logger.info(f"Creating Google Calendar event: {event['summary']} at {start_rfc3339}")
-            logger.debug(f"Event payload: {event}")
-
+            
             # Create event
             created_event = calendar_service.events().insert(
                 calendarId=calendar_id,
@@ -808,6 +965,69 @@ class CalendarAgent(BaseAgent):
         except Exception as e:
             error_msg = f"Failed to create Google Calendar event: {str(e)}"
             logger.error(error_msg, exc_info=True)
+            raise Exception(error_msg) from e
+
+    def _create_google_calendar_event(
+        self,
+        service_connection: ServiceConnection,
+        calendar_event: CalendarEvent,
+        attendee_email: str | None,
+    ) -> str | None:
+        """
+        Create event in Google Calendar.
+        
+        Returns:
+            Google Calendar event ID or None if failed
+        """
+        try:
+            calendar_service = self.oauth_service.get_calendar_service(service_connection)
+            calendar_id = self.oauth_service.get_calendar_id(service_connection)
+
+            # Use the direct method for consistency
+            return self._create_google_calendar_event_direct(
+                service_connection=service_connection,
+                title=calendar_event.title,
+                description=calendar_event.description or '',
+                start_time=calendar_event.start_at,
+                end_time=calendar_event.end_at,
+                attendee_email=attendee_email,
+                tz_str=calendar_event.timezone,
+            )
+
+        except Exception as e:
+            error_msg = f"Failed to create Google Calendar event: {str(e)}"
+            logger.error(error_msg, exc_info=True)
             # Re-raise with more context
             raise Exception(error_msg) from e
+
+    def _delete_google_calendar_event(
+        self,
+        service_connection: ServiceConnection,
+        google_event_id: str,
+    ) -> bool:
+        """
+        Delete a Google Calendar event.
+        
+        Args:
+            service_connection: ServiceConnection for Google Calendar
+            google_event_id: Google Calendar event ID to delete
+        
+        Returns:
+            True if successful, False otherwise
+        """
+        try:
+            calendar_service = self.oauth_service.get_calendar_service(service_connection)
+            calendar_id = self.oauth_service.get_calendar_id(service_connection)
+            
+            calendar_service.events().delete(
+                calendarId=calendar_id,
+                eventId=google_event_id,
+            ).execute()
+            
+            logger.info(f"Successfully deleted Google Calendar event: {google_event_id}")
+            return True
+            
+        except Exception as e:
+            logger.error(f"Failed to delete Google Calendar event {google_event_id}: {e}", exc_info=True)
+            return False
 

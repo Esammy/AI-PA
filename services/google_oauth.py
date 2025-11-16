@@ -4,7 +4,7 @@ Google OAuth2 service for Calendar and Email integration.
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone as dt_timezone
 from typing import Any, Dict, Optional
 from urllib.parse import urlencode
 
@@ -209,10 +209,19 @@ class GoogleOAuthService:
             except Exception as e:
                 logger.error(f"Failed to get email from Calendar API fallback: {e}")
 
+        # Convert naive datetime to timezone-aware (credentials.expiry is naive UTC)
+        expires_at = None
+        if credentials.expiry:
+            if timezone.is_naive(credentials.expiry):
+                # Make timezone-aware (assume UTC since Google OAuth returns UTC)
+                expires_at = timezone.make_aware(credentials.expiry, dt_timezone.utc)
+            else:
+                expires_at = credentials.expiry
+        
         return {
             'access_token': credentials.token,
             'refresh_token': credentials.refresh_token,
-            'expires_at': credentials.expiry if credentials.expiry else None,
+            'expires_at': expires_at,
             'token_uri': credentials.token_uri,
             'client_id': credentials.client_id,
             'client_secret': credentials.client_secret,
@@ -265,7 +274,18 @@ class GoogleOAuthService:
             service_connection.access_token = credentials.token
             if credentials.refresh_token:
                 service_connection.refresh_token = credentials.refresh_token
-            service_connection.expires_at = credentials.expiry
+            # Convert naive datetime to timezone-aware (credentials.expiry is naive UTC)
+            if credentials.expiry:
+                if timezone.is_naive(credentials.expiry):
+                    # Make timezone-aware (assume UTC since Google OAuth returns UTC)
+                    service_connection.expires_at = timezone.make_aware(
+                        credentials.expiry, 
+                        dt_timezone.utc
+                    )
+                else:
+                    service_connection.expires_at = credentials.expiry
+            else:
+                service_connection.expires_at = None
             service_connection.last_refreshed_at = timezone.now()
             service_connection.save()
 
