@@ -135,6 +135,9 @@ class Orchestrator:
 
         state["status"] = "executing"
         state["agent_results"] = {}
+        # Track policy events (denials) for observability
+        if "policy_events" not in state:
+            state["policy_events"] = []
 
         selected_agents = state.get("selected_agents", [])
         
@@ -387,9 +390,45 @@ class Orchestrator:
             
             # Prepare input data for agent
             input_data = state.get("input_data", {})
+            agent_role = input_data.get("agent_role") or state.get("agent_role") or "public_assistant"
+            policy = state.get("capability_policy") or {}
+
+            def is_allowed(scope: str) -> bool:
+                allowed = set(policy.get("allowed_tools", []))
+                # Log effective policy for traceability
+                try:
+                    logger.info(f"[{state.get('request_id')}] Role={agent_role} allowed_tools={list(allowed)} checking={scope}")
+                except Exception:
+                    pass
+                # Hard-allow minimal public booking scopes for non-boss roles
+                if agent_role != "boss_assistant":
+                    MIN_PUBLIC = {
+                        "calendar.freeBusy.read",
+                        "calendar.events.insert:public_bookings",
+                        "email.send:confirmation_only",
+                    }
+                    if scope in MIN_PUBLIC:
+                        return True
+                return scope in allowed
+
+            def record_denial(scope: str, reason: str):
+                try:
+                    state.setdefault("policy_events", []).append({
+                        "agent": agent_name,
+                        "scope": scope,
+                        "reason": reason,
+                    })
+                except Exception:
+                    pass
             
             # For reporting agent, use final outcome
             if (agent_name == "reporting_agent" or agent_name == "reporting") and final_outcome:
+                # Policy check for reporting
+                required_scope = "reporting.notify:any" if agent_role == "boss_assistant" else "reporting.notify:minimal"
+                if not is_allowed(required_scope):
+                    record_denial(required_scope, "Reporting not allowed by policy")
+                    return {"success": False, "error": "policy_blocked", "reason": f"{required_scope} not allowed"}
+
                 agent_input = {
                     "final_outcome": final_outcome,
                     "channel": input_data.get("notification_channel"),  # From preferences
@@ -402,6 +441,10 @@ class Orchestrator:
                 
                 if not availability_checked and input_data.get("preferred_times"):
                     # First, check availability
+                    # Policy check: free/busy read
+                    if not is_allowed("calendar.freeBusy.read"):
+                        record_denial("calendar.freeBusy.read", "Availability check blocked")
+                        return {"success": False, "error": "policy_blocked", "reason": "calendar.freeBusy.read not allowed"}
                     agent_input = {
                         "action": "check_availability",
                         "preferred_times": input_data.get("preferred_times", []),
@@ -409,6 +452,11 @@ class Orchestrator:
                     }
                 else:
                     # Book the meeting (availability already checked or no preferred times)
+                    # Policy check: insert scope based on role
+                    required_scope = "calendar.events.insert:primary" if agent_role == "boss_assistant" else "calendar.events.insert:public_bookings"
+                    if not is_allowed(required_scope):
+                        record_denial(required_scope, "Booking blocked")
+                        return {"success": False, "error": "policy_blocked", "reason": f"{required_scope} not allowed"}
                     agent_input = {
                         "action": "book_meeting",
                         "contact_name": input_data.get("contact_name"),
@@ -423,7 +471,16 @@ class Orchestrator:
                 # Get meeting details from calendar agent result if available
                 calendar_result = state.get("agent_results", {}).get("calendar_agent", {}) or state.get("agent_results", {}).get("calendar", {})
                 meeting_details = calendar_result.get("meeting_details", {})
-                
+
+                # Policy check: email send scope
+                # Boss may have email.send:any; public may have email.send:confirmation_only
+                required_email_scope = "email.send:any"
+                if agent_role != "boss_assistant":
+                    required_email_scope = "email.send:confirmation_only"
+                if not is_allowed(required_email_scope):
+                    record_denial(required_email_scope, "Email send blocked")
+                    return {"success": False, "error": "policy_blocked", "reason": f"{required_email_scope} not allowed"}
+
                 agent_input = {
                     "action": "send_confirmation",
                     "to_email": input_data.get("contact_email"),
@@ -434,7 +491,16 @@ class Orchestrator:
                 agent_input = input_data
             
             # Execute agent
-            result = agent.execute(agent_input, context={"state": state})
+            # Build execution context with role and routing hints
+            calendar_routing = {
+                "use_restricted": (agent_role != "boss_assistant")
+            }
+            result = agent.execute(agent_input, context={
+                "state": state,
+                "agent_role": agent_role,
+                "policy": policy,
+                "calendar_routing": calendar_routing,
+            })
             
             # If this was an availability check, process the results
             if agent_input.get("action") == "check_availability" and result.get("success"):
@@ -590,10 +656,12 @@ class Orchestrator:
                 output_payload={
                     "plan": state.get("plan"),
                     "agent_results": state.get("agent_results", {}),
+                    "policy_events": state.get("policy_events", []),
                 },
                 error=state.get("error") or "",  # Use empty string instead of None
                 started_at=state.get("started_at"),
                 completed_at=state.get("completed_at") or timezone.now(),
+                agent_role=state.get("agent_role") or (state.get("input_data", {}) or {}).get("agent_role") or "public_assistant",
             )
         except Exception as e:
             logger.error(f"Failed to log execution: {e}", exc_info=True)
@@ -610,6 +678,8 @@ class Orchestrator:
             Execution result with status and outputs
         """
         request_id = str(uuid.uuid4())
+        # Preserve requested agent role early (important before we overwrite input_data)
+        requested_agent_role = (input_data or {}).get("agent_role")
         
         # If channel is chat, process through Chat Agent first
         if channel == "chat":
@@ -633,6 +703,9 @@ class Orchestrator:
                 # Use structured data from chat agent
                 structured_data = chat_result.get("structured_data", {})
                 structured_data["conversation_id"] = chat_result.get("conversation_id")
+                # Ensure agent_role propagates from request into structured data
+                if requested_agent_role and not structured_data.get("agent_role"):
+                    structured_data["agent_role"] = requested_agent_role
                 
                 # Check intent - if it's just a query, return the response without booking
                 intent = structured_data.get("intent", "book_meeting")
@@ -694,13 +767,42 @@ class Orchestrator:
                         "intent": intent,
                     }
                 
-                # If chat agent needs more info, return early
+                # If chat agent needs more info, add availability check if times present, then return early
                 if chat_result.get("needs_more_info", True) or not structured_data.get("ready_for_booking", False):
+                    availability_response = None
+                    preferred_times = structured_data.get("preferred_times", [])
+                    if preferred_times:
+                        try:
+                            from agents.calendar_agent import CalendarAgent
+                            calendar_agent = CalendarAgent(tenant=self.tenant)
+                            availability_result = calendar_agent.execute({
+                                "action": "check_availability",
+                                "preferred_times": preferred_times,
+                                "duration_minutes": 30,
+                            })
+                            if availability_result.get("success"):
+                                available_slots = availability_result.get("available_slots", [])
+                                if available_slots:
+                                    availability_response = "\n\n📅 Availability Check:\n"
+                                    for slot in available_slots:
+                                        if slot.get("available") is True:
+                                            status_label = "✅ Available"
+                                        elif slot.get("available") is False:
+                                            status_label = "❌ Busy (already has a meeting)"
+                                        else:
+                                            status_label = "❓ Could not check"
+                                        time_display = slot.get("formatted_time") or slot.get("time", "Unknown time")
+                                        availability_response += f"- {time_display}: {status_label}\n"
+                        except Exception as e:
+                            logger.warning(f"Failed to check availability (needs_more_info path): {e}")
+                    final_resp = chat_result.get("response", "")
+                    if availability_response:
+                        final_resp += availability_response
                     return {
                         "success": True,
                         "request_id": request_id,
                         "status": "needs_more_info",
-                        "chat_response": chat_result.get("response"),
+                        "chat_response": final_resp,
                         "conversation_id": chat_result.get("conversation_id"),
                     }
                 
@@ -731,6 +833,69 @@ class Orchestrator:
             # For other channels, assume input_data is already structured
             structured_data = input_data
         
+        # Resolve agent_role and capability policy
+        agent_role = (structured_data or {}).get("agent_role") or input_data.get("agent_role") or "public_assistant"
+        # Load CapabilityPolicy for tenant + role
+        capability_policy_data = {}
+        try:
+            CapabilityPolicy = apps.get_model('tenancy', 'CapabilityPolicy')
+            policy_obj = CapabilityPolicy.objects.for_tenant(self.tenant).filter(agent_role=agent_role).first()
+            if policy_obj:
+                # If policy exists but lacks allowed_tools, fall back to sensible defaults per role
+                allowed_tools = policy_obj.allowed_tools or []
+                if not allowed_tools:
+                    if agent_role == "public_assistant":
+                        allowed_tools = [
+                            "calendar.freeBusy.read",
+                            "calendar.events.insert:public_bookings",
+                            "email.send:confirmation_only",
+                        ]
+                    else:
+                        allowed_tools = [
+                            "calendar.freeBusy.read",
+                            "calendar.events.read",
+                            "calendar.events.insert:primary",
+                            "email.send:any",
+                            "reporting.notify:any",
+                        ]
+                capability_policy_data = {
+                    "agent_role": policy_obj.agent_role,
+                    "allowed_tools": allowed_tools,
+                    "redaction_rules": policy_obj.redaction_rules or {},
+                    "context_max_tokens": policy_obj.context_max_tokens,
+                    "llm_temperature_override": policy_obj.llm_temperature_override,
+                }
+            else:
+                # Fallback defaults if no policy exists yet
+                if agent_role == "public_assistant":
+                    capability_policy_data = {
+                        "agent_role": agent_role,
+                        "allowed_tools": ["calendar.freeBusy.read", "calendar.events.insert:public_bookings", "email.send:confirmation_only"],
+                        "redaction_rules": {"strip_internal_emails": True},
+                        "context_max_tokens": 1536,
+                        "llm_temperature_override": None,
+                    }
+                else:
+                    capability_policy_data = {
+                        "agent_role": agent_role,
+                        "allowed_tools": ["calendar.freeBusy.read", "calendar.events.read", "calendar.events.insert:primary", "email.send:any", "reporting.notify:any"],
+                        "redaction_rules": {},
+                        "context_max_tokens": 4096,
+                        "llm_temperature_override": None,
+                    }
+        except Exception as e:
+            logger.warning(f"[{request_id}] Could not load CapabilityPolicy: {e}")
+
+        # Ensure minimal capabilities for non-boss roles regardless of stored policy
+        if capability_policy_data.get("agent_role") and capability_policy_data.get("agent_role") != "boss_assistant":
+            required_min = {
+                "calendar.freeBusy.read",
+                "calendar.events.insert:public_bookings",
+                "email.send:confirmation_only",
+            }
+            current = set(capability_policy_data.get("allowed_tools", []))
+            capability_policy_data["allowed_tools"] = list(current.union(required_min))
+
         initial_state: OrchestratorState = {
             "request_id": request_id,
             "tenant_id": str(self.tenant.id),
@@ -744,6 +909,8 @@ class Orchestrator:
             "error": None,
             "started_at": timezone.now(),
             "completed_at": None,
+            "agent_role": agent_role,
+            "capability_policy": capability_policy_data,
         }
 
         logger.info(f"[{request_id}] Starting orchestration for tenant {self.tenant.id}")

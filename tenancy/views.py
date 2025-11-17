@@ -8,8 +8,8 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from .models import AgentConfig
-from .serializers import AgentConfigSerializer, AgentConfigUpdateSerializer
+from .models import AgentConfig, CapabilityPolicy, ROLE_CHOICES, ROLE_BOSS_ASSISTANT, ROLE_PUBLIC_ASSISTANT
+from .serializers import AgentConfigSerializer, AgentConfigUpdateSerializer, CapabilityPolicySerializer
 
 
 class AgentConfigView(APIView):
@@ -219,6 +219,175 @@ def agent_config_preview(request):
     )
 
 
+class AgentConfigByRoleView(APIView):
+    """
+    Get or update agent configuration for a specific role.
+
+    GET /api/v1/agent-config/{agent_role}/
+    PUT /api/v1/agent-config/{agent_role}/
+    """
+
+    permission_classes = [IsAuthenticated]
+
+    def _resolve_tenant(self, request):
+        tenant = getattr(request, 'tenant', None)
+        if not tenant:
+            tenant_id = getattr(request, 'tenant_id', None)
+            if tenant_id:
+                from .models import Tenant
+                try:
+                    tenant = Tenant.objects.by_external_id(tenant_id).get()
+                    request.tenant = tenant
+                except Tenant.DoesNotExist:
+                    return None, Response({'error': 'Tenant not found'}, status=status.HTTP_404_NOT_FOUND)
+        if not tenant:
+            return None, Response({'error': 'Tenant not available. Ensure you are authenticated.'}, status=status.HTTP_401_UNAUTHORIZED)
+        return tenant, None
+
+    def get(self, request, agent_role: str):
+        # Validate role
+        valid_roles = {choice[0] for choice in ROLE_CHOICES}
+        if agent_role not in valid_roles:
+            return Response({'error': f'Invalid agent_role. Must be one of {sorted(list(valid_roles))}'}, status=status.HTTP_400_BAD_REQUEST)
+
+        tenant, error_response = self._resolve_tenant(request)
+        if error_response:
+            return error_response
+
+        try:
+            config = AgentConfig.objects.for_tenant(tenant).get(agent_role=agent_role)
+            serializer = AgentConfigSerializer(config)
+            return Response(serializer.data, status=status.HTTP_200_OK)
+        except AgentConfig.DoesNotExist:
+            # Return default skeleton
+            return Response(
+                {
+                    'id': None,
+                    'tenant_id': str(tenant.id),
+                    'tenant_name': tenant.name,
+                    'agent_role': agent_role,
+                    'persona_name': '',
+                    'persona_description': '',
+                    'tone': 'professional',
+                    'language_style': 'clear',
+                    'greeting_message': '',
+                    'response_style': {},
+                    'custom_instructions': '',
+                    'chat_agent_config': {},
+                    'calendar_agent_config': {},
+                    'email_agent_config': {},
+                    'is_active': True,
+                    'metadata': {},
+                },
+                status=status.HTTP_200_OK,
+            )
+
+    def put(self, request, agent_role: str):
+        # Validate role
+        valid_roles = {choice[0] for choice in ROLE_CHOICES}
+        if agent_role not in valid_roles:
+            return Response({'error': f'Invalid agent_role. Must be one of {sorted(list(valid_roles))}'}, status=status.HTTP_400_BAD_REQUEST)
+
+        tenant, error_response = self._resolve_tenant(request)
+        if error_response:
+            return error_response
+
+        try:
+            config = AgentConfig.objects.for_tenant(tenant).get(agent_role=agent_role)
+        except AgentConfig.DoesNotExist:
+            config = AgentConfig.objects.create(tenant=tenant, agent_role=agent_role)
+
+        data = dict(request.data or {})
+        data['agent_role'] = agent_role  # enforce path role
+        serializer = AgentConfigUpdateSerializer(config, data=data, partial=False)
+        if serializer.is_valid():
+            serializer.save()
+            return Response(AgentConfigSerializer(config).data, status=status.HTTP_200_OK)
+        return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+
+
+class CapabilityPolicyView(APIView):
+    """
+    Get or update capability policy for a specific role.
+
+    GET /api/v1/agents/policy/{agent_role}/
+    PUT /api/v1/agents/policy/{agent_role}/
+    """
+
+    permission_classes = [IsAuthenticated]
+
+    def _resolve_tenant(self, request):
+        tenant = getattr(request, 'tenant', None)
+        if not tenant:
+            tenant_id = getattr(request, 'tenant_id', None)
+            if tenant_id:
+                from .models import Tenant
+                try:
+                    tenant = Tenant.objects.by_external_id(tenant_id).get()
+                    request.tenant = tenant
+                except Tenant.DoesNotExist:
+                    return None, Response({'error': 'Tenant not found'}, status=status.HTTP_404_NOT_FOUND)
+        if not tenant:
+            return None, Response({'error': 'Tenant not available. Ensure you are authenticated.'}, status=status.HTTP_401_UNAUTHORIZED)
+        return tenant, None
+
+    def get(self, request, agent_role: str):
+        valid_roles = {choice[0] for choice in ROLE_CHOICES}
+        if agent_role not in valid_roles:
+            return Response({'error': f'Invalid agent_role. Must be one of {sorted(list(valid_roles))}'}, status=status.HTTP_400_BAD_REQUEST)
+
+        tenant, error_response = self._resolve_tenant(request)
+        if error_response:
+            return error_response
+
+        try:
+            policy = CapabilityPolicy.objects.for_tenant(tenant).get(agent_role=agent_role)
+            return Response(CapabilityPolicySerializer(policy).data, status=status.HTTP_200_OK)
+        except CapabilityPolicy.DoesNotExist:
+            # Return suggested defaults
+            defaults = {
+                'agent_role': agent_role,
+                'allowed_tools': (
+                    ["calendar.freeBusy.read", "calendar.events.insert:public_bookings"]
+                    if agent_role == ROLE_PUBLIC_ASSISTANT else
+                    ["calendar.freeBusy.read", "calendar.events.read", "calendar.events.insert:primary", "email.send:any", "reporting.notify:any"]
+                ),
+                'redaction_rules': (
+                    {"strip_internal_emails": True, "drop_fields": ["internal_notes"]}
+                    if agent_role == ROLE_PUBLIC_ASSISTANT else {}
+                ),
+                'context_max_tokens': 1536 if agent_role == ROLE_PUBLIC_ASSISTANT else 4096,
+                'llm_temperature_override': None,
+            }
+            return Response(
+                {
+                    'id': None,
+                    'tenant_id': str(tenant.id),
+                    'tenant_name': tenant.name,
+                    **defaults,
+                },
+                status=status.HTTP_200_OK,
+            )
+
+    def put(self, request, agent_role: str):
+        valid_roles = {choice[0] for choice in ROLE_CHOICES}
+        if agent_role not in valid_roles:
+            return Response({'error': f'Invalid agent_role. Must be one of {sorted(list(valid_roles))}'}, status=status.HTTP_400_BAD_REQUEST)
+
+        tenant, error_response = self._resolve_tenant(request)
+        if error_response:
+            return error_response
+
+        try:
+            policy = CapabilityPolicy.objects.for_tenant(tenant).get(agent_role=agent_role)
+            serializer = CapabilityPolicySerializer(policy, data={**request.data, 'agent_role': agent_role}, partial=False, context={'request': request})
+        except CapabilityPolicy.DoesNotExist:
+            serializer = CapabilityPolicySerializer(data={**request.data, 'agent_role': agent_role}, context={'request': request})
+
+        if serializer.is_valid():
+            policy = serializer.save(tenant=tenant)
+            return Response(CapabilityPolicySerializer(policy).data, status=status.HTTP_200_OK)
+        return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
 @api_view(['GET', 'PUT'])
 @permission_classes([IsAuthenticated])
 def tenant_timezone(request):

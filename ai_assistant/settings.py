@@ -135,7 +135,7 @@ REST_FRAMEWORK = {
 CACHES = {
     'default': {
         'BACKEND': 'django.core.cache.backends.locmem.LocMemCache',
-        'LOCATION': 'supabase-jwks',
+        'LOCATION': 'ai-assistant-cache',
     }
 }
 
@@ -215,6 +215,13 @@ USE_TZ = True
 # https://docs.djangoproject.com/en/5.2/howto/static-files/
 
 STATIC_URL = 'static/'
+
+# Email backend
+if DEBUG:
+    EMAIL_BACKEND = 'django.core.mail.backends.console.EmailBackend'
+
+# OAuth state settings
+OAUTH_STATE_MAX_AGE_SECONDS = env.int('OAUTH_STATE_MAX_AGE_SECONDS', default=600)
 
 # Default primary key field type
 # https://docs.djangoproject.com/en/5.2/ref/settings/#default-auto-field

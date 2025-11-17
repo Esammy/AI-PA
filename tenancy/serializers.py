@@ -3,7 +3,7 @@ Serializers for tenancy app.
 """
 from rest_framework import serializers
 
-from .models import AgentConfig
+from .models import AgentConfig, CapabilityPolicy, ROLE_CHOICES, ROLE_BOSS_ASSISTANT
 
 
 class AgentConfigSerializer(serializers.ModelSerializer):
@@ -11,6 +11,7 @@ class AgentConfigSerializer(serializers.ModelSerializer):
 
     tenant_id = serializers.UUIDField(source='tenant.id', read_only=True)
     tenant_name = serializers.CharField(source='tenant.name', read_only=True)
+    agent_role = serializers.ChoiceField(choices=ROLE_CHOICES, default=ROLE_BOSS_ASSISTANT)
 
     class Meta:
         model = AgentConfig
@@ -18,6 +19,7 @@ class AgentConfigSerializer(serializers.ModelSerializer):
             'id',
             'tenant_id',
             'tenant_name',
+            'agent_role',
             'persona_name',
             'persona_description',
             'tone',
@@ -48,6 +50,7 @@ class AgentConfigUpdateSerializer(serializers.ModelSerializer):
     class Meta:
         model = AgentConfig
         fields = [
+            'agent_role',
             'persona_name',
             'persona_description',
             'tone',
@@ -61,4 +64,32 @@ class AgentConfigUpdateSerializer(serializers.ModelSerializer):
             'is_active',
             'metadata',
         ]
+
+
+class CapabilityPolicySerializer(serializers.ModelSerializer):
+    """Serializer for CapabilityPolicy per role."""
+
+    tenant_id = serializers.UUIDField(source='tenant.id', read_only=True)
+    tenant_name = serializers.CharField(source='tenant.name', read_only=True)
+
+    class Meta:
+        model = CapabilityPolicy
+        fields = [
+            'id',
+            'tenant_id',
+            'tenant_name',
+            'agent_role',
+            'allowed_tools',
+            'redaction_rules',
+            'context_max_tokens',
+            'llm_temperature_override',
+            'created_at',
+            'updated_at',
+        ]
+        read_only_fields = ['id', 'tenant_id', 'tenant_name', 'created_at', 'updated_at']
+
+    def create(self, validated_data):
+        tenant = self.context['request'].tenant
+        validated_data['tenant'] = tenant
+        return super().create(validated_data)
 

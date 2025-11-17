@@ -10,6 +10,8 @@ from django.utils import timezone
 
 from llm.factory import LLMProviderFactory
 from tenancy.models import Contact, Conversation
+from django.apps import apps
+import re
 
 from .base_agent import BaseAgent
 
@@ -77,22 +79,41 @@ class ChatAgent(BaseAgent):
                 "error": "Message is required",
             }
 
+        # Resolve agent_role and policy
+        agent_role = input_data.get("agent_role") or (context or {}).get("agent_role") or "public_assistant"
+        capability_policy = self._load_capability_policy(agent_role)
+
         # Get or create conversation
         if not self.conversation:
             self.conversation = Conversation.objects.create(
                 tenant=self.tenant,
                 channel=Conversation.CHANNEL_CHAT,
                 subject="Meeting Booking Conversation",
-                transcript=user_message,
+                transcript=f"User: {user_message}",
+                agent_role=agent_role,
             )
             self.conversation_id = str(self.conversation.id)
+        else:
+            # Ensure conversation has agent_role set (for older rows)
+            if not getattr(self.conversation, "agent_role", None):
+                self.conversation.agent_role = agent_role
+                self.conversation.save(update_fields=["agent_role"])
 
         # Get conversation history
         conversation_history = self._get_conversation_history()
 
+        # Redact context for public role if required by policy
+        conversation_history = self._apply_redaction(conversation_history, capability_policy)
+        user_message_redacted = self._apply_redaction([{"role": "user", "content": user_message}], capability_policy)[0]["content"]
+
         # Generate response using LLM
         try:
-            response = self._generate_response(user_message, conversation_history, input_data)
+            response = self._generate_response(user_message_redacted, conversation_history, input_data, capability_policy)
+            # Post-LLM output redaction (defense in depth) for public role
+            if (capability_policy or {}).get("redaction_rules"):
+                response_text = response.get("response", "")
+                response_text = self._apply_output_redaction(response_text, capability_policy)
+                response["response"] = response_text
             
             # Update conversation transcript
             self._update_transcript(user_message, response["response"])
@@ -231,6 +252,11 @@ IMPORTANT:
 - If someone asks "Is the boss available?" or "Will he be free?", they are ASKING, not requesting to book
 - Only proceed with booking when the user explicitly wants to book or schedule
 - When in doubt, ask for clarification: "Would you like me to check availability, or would you like to book a meeting?"
+- You MUST NOT claim availability or non-availability from assumptions or memory. You do NOT know the current time or schedule by yourself.
+- Before stating that a time is available or busy, explicitly trigger an availability check via the calendar tool and wait for tool results.
+- Do NOT present specific times (e.g., "10:00 AM", "2:00 PM") unless they were confirmed by a tool call result in this conversation.
+- If the user asks about availability but has not provided a time, ask for preferred times and then check using the tool; otherwise, provide a safe response that verification is needed.
+- Always treat time interpretation as user-local and rely on the calendar tool for timezone handling; do not guess the current time.
 
 Keep responses concise and natural. Ask one question at a time if possible.
 Examples:
@@ -245,6 +271,7 @@ Examples:
         user_message: str,
         conversation_history: list[Dict[str, str]],
         input_data: Dict[str, Any],
+        capability_policy: Dict[str, Any] | None = None,
     ) -> Dict[str, Any]:
         """Generate LLM response for the conversation."""
         system_prompt = self._build_system_prompt()
@@ -253,9 +280,14 @@ Examples:
         # Include recent conversation history (last 10 messages for better context)
         messages_for_llm = []
         
-        # Add conversation history (last 10 messages to maintain context)
+        # Determine context window based on policy
+        max_tokens = (capability_policy or {}).get("context_max_tokens") or 2048
+        # Approximate messages to keep based on tokens (very rough heuristic)
+        msgs_to_keep = max(10, min(20, max_tokens // 150))
+
+        # Add conversation history (bounded by msgs_to_keep)
         if conversation_history:
-            for msg in conversation_history[-10:]:  # Last 10 messages for better context
+            for msg in conversation_history[-msgs_to_keep:]:
                 role = msg.get("role", "user")
                 content = msg.get("content", "")
                 if content.strip():  # Only add non-empty messages
@@ -303,11 +335,12 @@ Examples:
 Remember: You should NOT ask for information that has already been provided in the conversation above. Use the information from previous messages to avoid repeating questions."""
         
         # Get LLM response
+        llm_temp = (capability_policy or {}).get("llm_temperature_override")
         llm_response = LLMProviderFactory.generate_with_tracking(
             prompt=full_prompt,
             tenant=self.tenant,
             system_prompt=system_prompt,
-            temperature=0.7,
+            temperature=llm_temp if llm_temp is not None else 0.7,
         )
 
         return {
@@ -404,7 +437,12 @@ Remember: You should NOT ask for information that has already been provided in t
         new_transcript = f"{current_transcript}\n\nUser: {user_message}\nAssistant: {assistant_response}"
         
         self.conversation.transcript = new_transcript
-        self.conversation.save(update_fields=['transcript'])
+        # Always ensure agent_role remains set
+        if not getattr(self.conversation, "agent_role", None):
+            self.conversation.agent_role = "public_assistant"
+            self.conversation.save(update_fields=['transcript', 'agent_role'])
+        else:
+            self.conversation.save(update_fields=['transcript'])
 
     def get_or_create_contact(self, input_data: Dict[str, Any]) -> Contact:
         """Get or create contact from input data."""
@@ -444,3 +482,54 @@ Remember: You should NOT ask for information that has already been provided in t
         )
         return contact
 
+    def _load_capability_policy(self, agent_role: str) -> Dict[str, Any]:
+        """Load CapabilityPolicy for tenant and role, if any."""
+        try:
+            CapabilityPolicy = apps.get_model('tenancy', 'CapabilityPolicy')
+            policy = CapabilityPolicy.objects.for_tenant(self.tenant).filter(agent_role=agent_role).first()
+            if not policy:
+                return {}
+            return {
+                "agent_role": policy.agent_role,
+                "allowed_tools": policy.allowed_tools or [],
+                "redaction_rules": policy.redaction_rules or {},
+                "context_max_tokens": policy.context_max_tokens or 2048,
+                "llm_temperature_override": policy.llm_temperature_override,
+            }
+        except Exception as e:
+            logger.warning(f"Failed to load CapabilityPolicy: {e}")
+            return {}
+
+    def _apply_redaction(self, messages: list[Dict[str, str]], capability_policy: Dict[str, Any] | None) -> list[Dict[str, str]]:
+        """Apply basic redaction for public role based on policy rules."""
+        if not capability_policy:
+            return messages
+        redaction = capability_policy.get("redaction_rules") or {}
+        if not redaction:
+            return messages
+
+        strip_internal_emails = redaction.get("strip_internal_emails", False)
+        if not strip_internal_emails:
+            return messages
+
+        # Simple email redaction (replace emails with [redacted])
+        email_pattern = re.compile(r'[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}')
+        redacted = []
+        for msg in messages:
+            content = msg.get("content", "")
+            if content:
+                content = email_pattern.sub("[redacted]", content)
+            redacted.append({"role": msg.get("role", "user"), "content": content})
+        return redacted
+
+    def _apply_output_redaction(self, text: str, capability_policy: Dict[str, Any] | None) -> str:
+        """Redact sensitive patterns in LLM output for public role."""
+        if not capability_policy:
+            return text
+        redaction = capability_policy.get("redaction_rules") or {}
+        if not redaction:
+            return text
+        if redaction.get("strip_internal_emails", False):
+            email_pattern = re.compile(r'[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}')
+            text = email_pattern.sub("[redacted]", text)
+        return text

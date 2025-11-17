@@ -6,9 +6,13 @@ from __future__ import annotations
 import hmac
 import hashlib
 import logging
-from urllib.parse import urlencode, parse_qs
+import os
+import time
+import secrets
+from urllib.parse import urlencode, parse_qs, urlparse
 
 from django.conf import settings
+from django.core.cache import cache
 
 logger = logging.getLogger(__name__)
 
@@ -23,8 +27,14 @@ def sign_oauth_state(data: dict) -> str:
     Returns:
         URL-encoded state string with HMAC signature appended
     """
+    # Attach anti-replay parameters
+    payload = {
+        **data,
+        'issued_at': str(int(time.time())),
+        'nonce': secrets.token_urlsafe(16),
+    }
     # Create URL-encoded state string
-    state_str = urlencode(data)
+    state_str = urlencode(payload)
     
     # Generate HMAC signature using Django's SECRET_KEY
     signature = hmac.new(
@@ -82,7 +92,7 @@ def verify_oauth_state(state: str) -> dict | None:
         
         # Reconstruct in the same order as sign_oauth_state (tenant_id, redirect_url)
         # This ensures the urlencode output matches exactly
-        for key in ['tenant_id', 'redirect_url']:
+        for key in ['tenant_id', 'redirect_url', 'issued_at', 'nonce']:
             if key in params:
                 # Use first value, or empty string if no values
                 state_data[key] = params[key][0] if params[key] else ''
@@ -114,6 +124,29 @@ def verify_oauth_state(state: str) -> dict | None:
             logger.debug(f"Original state: {state[:100]}...")
             return None
         
+        # Anti-replay checks: max-age and single-use nonce
+        try:
+            max_age = int(getattr(settings, 'OAUTH_STATE_MAX_AGE_SECONDS', 600))
+        except Exception:
+            max_age = 600
+        now = int(time.time())
+        try:
+            issued_at = int(state_data.get('issued_at', '0'))
+        except ValueError:
+            issued_at = 0
+        if issued_at <= 0 or (now - issued_at) > max_age:
+            logger.warning("State parameter expired or invalid issued_at")
+            return None
+        nonce = state_data.get('nonce', '')
+        if not nonce:
+            logger.warning("State parameter missing nonce")
+            return None
+        cache_key = f"oauth_state_nonce:{nonce}"
+        # add returns True if key was added, False if it already exists
+        if not cache.add(cache_key, '1', timeout=max_age):
+            logger.warning("State parameter nonce already used (replay detected)")
+            return None
+
         # Extract and return state data (excluding signature)
         logger.debug(f"Verified OAuth state for tenant_id: {state_data.get('tenant_id', 'unknown')}")
         return dict(state_data)  # Convert OrderedDict to regular dict for return
@@ -144,10 +177,28 @@ def validate_redirect_url(url: str) -> bool:
         logger.warning("No OAuth redirect URL whitelist configured - allowing all URLs")
         return True
     
-    # Check if URL starts with any allowed URL
-    for allowed_url in allowed_urls:
-        if url.startswith(allowed_url):
-            return True
+    try:
+        target = urlparse(url)
+    except Exception:
+        logger.warning(f"Invalid redirect URL format: {url}")
+        return False
+
+    for allowed in allowed_urls:
+        try:
+            ref = urlparse(allowed)
+        except Exception:
+            # Skip malformed entries
+            continue
+        if not ref.scheme or not ref.netloc:
+            # Treat bare host entries as netloc-only matches
+            if target.netloc == allowed:
+                return True
+            continue
+        # Require exact scheme+netloc match
+        if target.scheme == ref.scheme and target.netloc == ref.netloc:
+            # Path prefix match (ref.path can be empty or '/prefix')
+            if not ref.path or target.path.startswith(ref.path.rstrip('/')):
+                return True
     
     logger.warning(f"Redirect URL not in whitelist: {url}")
     return False

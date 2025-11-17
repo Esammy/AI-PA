@@ -285,6 +285,39 @@ class CalendarAgent(BaseAgent):
             logger.error(f"Error checking calendar access: {e}", exc_info=True)
             return (False, None, f"Error checking calendar access: {str(e)}")
 
+    def _resolve_calendar_id(self, service_connection: ServiceConnection) -> str:
+        """
+        Resolve the calendar ID based on routing configuration.
+        Uses restricted calendar if self.use_restricted_calendar is set and available.
+        """
+        try:
+            if getattr(self, 'use_restricted_calendar', False) and getattr(service_connection, 'restricted_calendar_id', ''):
+                return service_connection.restricted_calendar_id
+            return self.oauth_service.get_calendar_id(service_connection)
+        except Exception as e:
+            logger.error(f"Failed to resolve calendar ID: {e}", exc_info=True)
+            # Fallback to provider default
+            return self.oauth_service.get_calendar_id(service_connection)
+
+    def _to_rfc3339(self, dt: datetime) -> str:
+        """
+        Format a timezone-aware datetime to RFC3339 string with timezone offset (+HH:MM).
+        """
+        if timezone.is_naive(dt):
+            dt = timezone.make_aware(dt)
+        # Use isoformat and ensure offset contains a colon
+        s = dt.isoformat(timespec='seconds')
+        # Normalize timezone offset without microseconds
+        if s.endswith('+0000'):
+            s = s[:-5] + '+00:00'
+        elif s.endswith('-0000'):
+            s = s[:-5] + '-00:00'
+        else:
+            # Insert colon in offset if missing (e.g., +0100 -> +01:00)
+            if len(s) >= 5 and (s[-5] in ['+', '-']) and s[-3] != ':':
+                s = f"{s[:-2]}:{s[-2:]}"
+        return s
+
     def execute(self, input_data: Dict[str, Any], context: Dict[str, Any] | None = None) -> Dict[str, Any]:
         """
         Execute calendar operation.
@@ -313,6 +346,10 @@ class CalendarAgent(BaseAgent):
             }
         """
         action = input_data.get("action", "book_meeting")
+        # Extract routing hints (e.g., restrict calendar for public role)
+        calendar_routing = (context or {}).get("calendar_routing", {}) if context else {}
+        # Store on self for access in helper methods
+        self.use_restricted_calendar = bool(calendar_routing.get("use_restricted"))
 
         # Check calendar access first
         has_access, service_connection, error_message = self._check_calendar_access()
@@ -332,7 +369,7 @@ class CalendarAgent(BaseAgent):
             if action == "check_availability":
                 return self._check_availability(input_data, service_connection)
             elif action == "book_meeting":
-                return self._book_meeting(input_data, service_connection)
+                return self._book_meeting_with_retry(input_data, service_connection)
             else:
                 return {
                     "success": False,
@@ -353,6 +390,20 @@ class CalendarAgent(BaseAgent):
     ) -> Dict[str, Any]:
         """Check calendar availability for given time slots."""
         preferred_times = input_data.get("preferred_times", [])
+        # Validate preferred_times list
+        if not isinstance(preferred_times, list):
+            return {
+                "success": False,
+                "error": "Invalid preferred_times. Must be a list of strings.",
+            }
+        if len(preferred_times) > 20:
+            preferred_times = preferred_times[:20]
+        # Enforce per-item string type and length
+        clean_times: list[str] = []
+        for t in preferred_times:
+            if isinstance(t, str) and len(t) <= 200:
+                clean_times.append(t)
+        preferred_times = clean_times
         duration_minutes = input_data.get("duration_minutes", 30)
         
         if not self.oauth_service:
@@ -365,7 +416,7 @@ class CalendarAgent(BaseAgent):
 
         try:
             calendar_service = self.oauth_service.get_calendar_service(service_connection)
-            calendar_id = self.oauth_service.get_calendar_id(service_connection)
+            calendar_id = self._resolve_calendar_id(service_connection)
             
             available_slots = []
             
@@ -666,7 +717,7 @@ class CalendarAgent(BaseAgent):
         
         try:
             calendar_service = self.oauth_service.get_calendar_service(service_connection)
-            calendar_id = self.oauth_service.get_calendar_id(service_connection)
+            calendar_id = self._resolve_calendar_id(service_connection)
             
             # Ensure times are timezone-aware and convert to UTC for Google Calendar API
             if timezone.is_naive(start_time):
@@ -702,40 +753,45 @@ class CalendarAgent(BaseAgent):
             
             # Check for conflicts
             for event in events:
-                event_start_str = event.get('start', {}).get('dateTime', event.get('start', {}).get('date'))
-                event_end_str = event.get('end', {}).get('dateTime', event.get('end', {}).get('date'))
+                start_info = event.get('start', {})
+                end_info = event.get('end', {})
+                event_start_str = start_info.get('dateTime', start_info.get('date'))
+                event_end_str = end_info.get('dateTime', end_info.get('date'))
                 
                 if event_start_str and event_end_str:
                     # Parse event times
                     try:
                         from dateutil import parser
-                        evt_start = parser.isoparse(event_start_str)
-                        evt_end = parser.isoparse(event_end_str)
-                        
-                        # Ensure timezone-aware and convert to UTC for comparison
-                        if timezone.is_naive(evt_start) or timezone.is_naive(evt_end):
-                            # Try to get timezone from event
-                            event_tz_str = event.get('start', {}).get('timeZone') or event.get('end', {}).get('timeZone')
-                            if event_tz_str:
-                                try:
-                                    event_tz = pytz.timezone(event_tz_str)
-                                    # Localize both start and end if they're naive
-                                    if timezone.is_naive(evt_start):
-                                        evt_start = event_tz.localize(evt_start.replace(tzinfo=None))
-                                    if timezone.is_naive(evt_end):
-                                        evt_end = event_tz.localize(evt_end.replace(tzinfo=None))
-                                except (pytz.UnknownTimeZoneError, AttributeError):
-                                    # Fallback to UTC if timezone invalid
-                                    if timezone.is_naive(evt_start):
-                                        evt_start = timezone.make_aware(evt_start, dt_timezone.utc)
-                                    if timezone.is_naive(evt_end):
-                                        evt_end = timezone.make_aware(evt_end, dt_timezone.utc)
+                        # Detect all-day event (date without time)
+                        is_all_day = ('T' not in str(event_start_str)) and ('T' not in str(event_end_str))
+                        event_tz_str = start_info.get('timeZone') or end_info.get('timeZone')
+                        try:
+                            event_tz = pytz.timezone(event_tz_str) if event_tz_str else self._get_user_timezone()
+                        except pytz.UnknownTimeZoneError:
+                            event_tz = self._get_user_timezone()
+
+                        if is_all_day:
+                            # Treat as local midnight to next midnight in event/user timezone
+                            # e.g., start='2025-11-16', end='2025-11-17'
+                            start_date = parser.isoparse(str(event_start_str)).date()
+                            end_date = parser.isoparse(str(event_end_str)).date()
+                            # Localize midnights with DST handling
+                            naive_start = datetime(start_date.year, start_date.month, start_date.day)
+                            naive_end = datetime(end_date.year, end_date.month, end_date.day)
+                            evt_start = self._handle_dst_transition(naive_start, event_tz)
+                            evt_end = self._handle_dst_transition(naive_end, event_tz)
+                        else:
+                            evt_start = parser.isoparse(str(event_start_str))
+                            evt_end = parser.isoparse(str(event_end_str))
+                            # Ensure timezone-aware and convert to UTC for comparison
+                            if timezone.is_naive(evt_start):
+                                evt_start = self._handle_dst_transition(evt_start.replace(tzinfo=None), event_tz)
                             else:
-                                # No timezone info, default to UTC
-                                if timezone.is_naive(evt_start):
-                                    evt_start = timezone.make_aware(evt_start, dt_timezone.utc)
-                                if timezone.is_naive(evt_end):
-                                    evt_end = timezone.make_aware(evt_end, dt_timezone.utc)
+                                evt_start = evt_start.astimezone(event_tz)
+                            if timezone.is_naive(evt_end):
+                                evt_end = self._handle_dst_transition(evt_end.replace(tzinfo=None), event_tz)
+                            else:
+                                evt_end = evt_end.astimezone(event_tz)
                         
                         # Convert all to UTC for consistent comparison
                         evt_start_utc = evt_start.astimezone(dt_timezone.utc)
@@ -760,6 +816,27 @@ class CalendarAgent(BaseAgent):
             # On error, log but return False to be safe (don't double-book)
             logger.warning("Assuming slot is NOT available due to error (safety measure)")
             return False
+
+    def _book_meeting_with_retry(
+        self,
+        input_data: Dict[str, Any],
+        service_connection: ServiceConnection,
+        max_retries: int = 3,
+    ) -> Dict[str, Any]:
+        """Retry wrapper for booking on transient OperationalError with backoff."""
+        for attempt in range(max_retries):
+            try:
+                return self._book_meeting(input_data, service_connection)
+            except OperationalError as e:
+                logger.warning(f"OperationalError during booking (attempt {attempt+1}/{max_retries}): {e}")
+                if attempt < max_retries - 1:
+                    backoff_ms = int(100 * (2 ** attempt))
+                    time.sleep(backoff_ms / 1000.0)
+                    continue
+                raise
+            except Exception:
+                # Non-DB errors should bubble up as-is
+                raise
 
     def _determine_meeting_time(
         self, 
@@ -894,7 +971,7 @@ class CalendarAgent(BaseAgent):
         """
         try:
             calendar_service = self.oauth_service.get_calendar_service(service_connection)
-            calendar_id = self.oauth_service.get_calendar_id(service_connection)
+            calendar_id = self._resolve_calendar_id(service_connection)
 
             # Ensure datetimes are timezone-aware
             if timezone.is_naive(start_time):
@@ -918,15 +995,9 @@ class CalendarAgent(BaseAgent):
             start_time_local = start_time.astimezone(user_tz)
             end_time_local = end_time.astimezone(user_tz)
             
-            # Format as RFC3339 with timezone offset
-            start_rfc3339 = start_time_local.strftime('%Y-%m-%dT%H:%M:%S%z')
-            end_rfc3339 = end_time_local.strftime('%Y-%m-%dT%H:%M:%S%z')
-            
-            # Fix timezone offset format (from +0100 to +01:00)
-            if len(start_rfc3339) == 25 and start_rfc3339[-5] in ['+', '-']:
-                start_rfc3339 = f"{start_rfc3339[:-2]}:{start_rfc3339[-2:]}"
-            if len(end_rfc3339) == 25 and end_rfc3339[-5] in ['+', '-']:
-                end_rfc3339 = f"{end_rfc3339[:-2]}:{end_rfc3339[-2:]}"
+            # Format as RFC3339 with timezone offset (NOT UTC with Z)
+            start_rfc3339 = self._to_rfc3339(start_time_local)
+            end_rfc3339 = self._to_rfc3339(end_time_local)
             
             # Format event for Google Calendar API
             event = {
@@ -981,7 +1052,7 @@ class CalendarAgent(BaseAgent):
         """
         try:
             calendar_service = self.oauth_service.get_calendar_service(service_connection)
-            calendar_id = self.oauth_service.get_calendar_id(service_connection)
+            calendar_id = self._resolve_calendar_id(service_connection)
 
             # Use the direct method for consistency
             return self._create_google_calendar_event_direct(
@@ -1017,7 +1088,7 @@ class CalendarAgent(BaseAgent):
         """
         try:
             calendar_service = self.oauth_service.get_calendar_service(service_connection)
-            calendar_id = self.oauth_service.get_calendar_id(service_connection)
+            calendar_id = self._resolve_calendar_id(service_connection)
             
             calendar_service.events().delete(
                 calendarId=calendar_id,

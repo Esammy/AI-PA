@@ -18,6 +18,14 @@ from .validators import validate_timezone
 
 logger = logging.getLogger(__name__)
 
+# Agent roles shared across models
+ROLE_BOSS_ASSISTANT = "boss_assistant"
+ROLE_PUBLIC_ASSISTANT = "public_assistant"
+ROLE_CHOICES = [
+    (ROLE_BOSS_ASSISTANT, "Boss Assistant"),
+    (ROLE_PUBLIC_ASSISTANT, "Public Assistant"),
+]
+
 
 class TimeStampedModel(models.Model):
     """Abstract base that tracks creation and modification times."""
@@ -181,11 +189,12 @@ class AgentConfig(TenantAwareModel):
     """
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
-    tenant = models.OneToOneField(
+    tenant = models.ForeignKey(  # allow one config per role per tenant
         Tenant,
         on_delete=models.CASCADE,
-        related_name="agent_config",
+        related_name="agent_configs",
     )
+    agent_role = models.CharField(max_length=32, choices=ROLE_CHOICES, default=ROLE_BOSS_ASSISTANT)
     
     # Persona & Behavior
     persona_name = models.CharField(
@@ -248,9 +257,10 @@ class AgentConfig(TenantAwareModel):
 
     class Meta:
         db_table = "agent_configs"
+        unique_together = ("tenant", "agent_role")
 
     def __str__(self) -> str:
-        return f"Agent Config for {self.tenant.name}"
+        return f"Agent Config ({self.agent_role}) for {self.tenant.name}"
 
 
 class ServiceConnection(TenantAwareModel):
@@ -300,6 +310,24 @@ class ServiceConnection(TenantAwareModel):
         max_length=255,
         blank=True,
         help_text="Calendar ID (for calendar services, e.g., 'primary')",
+    )
+    # Routing controls for calendar usage per role
+    CAL_USAGE_PRIMARY = "primary"
+    CAL_USAGE_PUBLIC = "public_bookings"
+    CAL_USAGE_CHOICES = [
+        (CAL_USAGE_PRIMARY, "Primary Calendar"),
+        (CAL_USAGE_PUBLIC, "Public Bookings Calendar"),
+    ]
+    calendar_usage_type = models.CharField(
+        max_length=32,
+        choices=CAL_USAGE_CHOICES,
+        default=CAL_USAGE_PRIMARY,
+        help_text="How this connection is intended to be used by agents.",
+    )
+    restricted_calendar_id = models.CharField(
+        max_length=255,
+        blank=True,
+        help_text="Calendar ID used for public bookings (if different from primary).",
     )
     
     # Status
@@ -439,6 +467,12 @@ class Conversation(TenantAwareModel):
     embedding = models.JSONField(default=list, blank=True)
     metadata = models.JSONField(default=dict, blank=True)
     occurred_at = models.DateTimeField(default=timezone.now)
+    agent_role = models.CharField(
+        max_length=32,
+        choices=ROLE_CHOICES,
+        default=ROLE_PUBLIC_ASSISTANT,
+        help_text="Which assistant handled this conversation.",
+    )
 
     objects: TenantScopedManager = TenantScopedManager()
 
@@ -446,6 +480,7 @@ class Conversation(TenantAwareModel):
         db_table = "conversations"
         indexes = [
             models.Index(fields=("tenant", "occurred_at")),
+            models.Index(fields=("tenant", "agent_role")),
         ]
 
 
@@ -558,6 +593,12 @@ class AgentExecution(TenantAwareModel):
     error = models.TextField(blank=True)
     started_at = models.DateTimeField(null=True, blank=True)
     completed_at = models.DateTimeField(null=True, blank=True)
+    agent_role = models.CharField(
+        max_length=32,
+        choices=ROLE_CHOICES,
+        default=ROLE_PUBLIC_ASSISTANT,
+        help_text="Role context in which the agent executed.",
+    )
 
     objects: TenantScopedManager = TenantScopedManager()
 
@@ -566,6 +607,7 @@ class AgentExecution(TenantAwareModel):
         indexes = [
             models.Index(fields=("tenant", "agent_type")),
             models.Index(fields=("tenant", "status")),
+            models.Index(fields=("tenant", "agent_role")),
         ]
 
     @property
@@ -637,3 +679,22 @@ class LLMUsage(TenantAwareModel):
     def save(self, *args, **kwargs):
         self.update_token_counts()
         super().save(*args, **kwargs)
+
+
+class CapabilityPolicy(TenantAwareModel):
+    """
+    Per-role capability and redaction policy, enforced at tool-call boundaries.
+    """
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    agent_role = models.CharField(max_length=32, choices=ROLE_CHOICES)
+    allowed_tools = models.JSONField(default=list, blank=True, help_text="List of allowed tool scopes, e.g., 'calendar.freeBusy.read'.")
+    redaction_rules = models.JSONField(default=dict, blank=True, help_text="Redaction settings, e.g., strip_internal_emails, drop_fields.")
+    context_max_tokens = models.PositiveIntegerField(default=2048)
+    llm_temperature_override = models.FloatField(null=True, blank=True)
+
+    objects: TenantScopedManager = TenantScopedManager()
+
+    class Meta:
+        db_table = "capability_policies"
+        unique_together = ("tenant", "agent_role")
