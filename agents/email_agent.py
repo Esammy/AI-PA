@@ -73,7 +73,7 @@ class EmailAgent(BaseAgent):
     def _send_confirmation(self, input_data: Dict[str, Any]) -> Dict[str, Any]:
         """Send meeting confirmation email."""
         to_email = input_data.get("to_email")
-        contact_name = input_data.get("contact_name", "Guest")
+        contact_name = input_data.get("to_name") or input_data.get("contact_name", "Guest")
         meeting_details = input_data.get("meeting_details", {})
 
         if not to_email:

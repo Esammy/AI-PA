@@ -7,10 +7,8 @@ import logging
 from typing import Any, Dict
 
 from .base_agent import BaseAgent
-from .chat_agent import ChatAgent
 from .calendar_agent import CalendarAgent
 from .email_agent import EmailAgent
-from .reporting_agent import ReportingAgent
 from .public_chat_agent import PublicChatAgent
 from .boss_chat_agent import BossChatAgent
 
@@ -21,10 +19,8 @@ class AgentFactory:
     """Factory for creating agent instances."""
 
     _agent_classes = {
-        "chat": ChatAgent,
         "calendar": CalendarAgent,
         "email": EmailAgent,
-        "reporting": ReportingAgent,
         "public_chat_agent": PublicChatAgent,
         "boss_chat_agent": BossChatAgent,
     }

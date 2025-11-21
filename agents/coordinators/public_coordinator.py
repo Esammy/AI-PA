@@ -58,19 +58,19 @@ class PublicCoordinator(BaseCoordinator):
         
         return f"""You are a routing coordinator for {boss_name}'s AI assistant.
 
-Your job is to analyze incoming messages from external users and route them to the appropriate agent.
+            Your job is to analyze incoming messages from external users and route them to the appropriate agent.
 
-Context:
-- Users are trying to book meetings with {boss_name}
-- Users may ask about availability, booking process, or meeting details
-- You must classify the intent and select the best agent to handle the request
+            Context:
+            - Users are trying to book meetings with {boss_name}
+            - Users may ask about availability, booking process, or meeting details
+            - You must classify the intent and select the best agent to handle the request
 
-Guidelines:
-- For booking requests or availability questions → public_chat_agent
-- For general questions about the booking process → public_chat_agent
-- When in doubt → public_chat_agent
+            Guidelines:
+            - For booking requests or availability questions → public_chat_agent
+            - For general questions about the booking process → public_chat_agent
+            - When in doubt → public_chat_agent
 
-Be accurate and consistent in your routing decisions."""
+            Be accurate and consistent in your routing decisions."""
     
     def route(
         self,

@@ -145,7 +145,8 @@ class CalendarAgent(BaseAgent):
                 base_date = base_date.astimezone(user_tz)
             
             # Handle "tomorrow" or if time is in the past, assume tomorrow
-            if "tomorrow" in time_str_lower:
+            is_tomorrow_explicit = "tomorrow" in time_str_lower
+            if is_tomorrow_explicit:
                 target_date = base_date + timedelta(days=1)
             else:
                 # Check if we should assume tomorrow based on context
@@ -184,8 +185,8 @@ class CalendarAgent(BaseAgent):
                     logger.debug(f"Parsed time '{time_str}' as hour={hour}, minute={minute}")
                     break
             
-            # If hour was found, check if we need to adjust the date
-            if hour is not None:
+            # If hour was found and "tomorrow" was NOT explicitly mentioned, check if we need to adjust the date
+            if hour is not None and not is_tomorrow_explicit:
                 # If the parsed time is in the past today, assume tomorrow
                 # Create a test time in the same timezone as target_date
                 test_time = target_date.replace(hour=hour, minute=minute, second=0, microsecond=0)

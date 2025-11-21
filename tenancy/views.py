@@ -197,8 +197,8 @@ def agent_config_preview(request):
 
     # Generate preview of system prompt
     try:
-        from agents.chat_agent import ChatAgent
-        chat_agent = ChatAgent(tenant=tenant)
+        from agents.public_chat_agent import PublicChatAgent
+        chat_agent = PublicChatAgent(tenant=tenant)
         
         # Get the system prompt that would be used
         preview_prompt = chat_agent._build_system_prompt()

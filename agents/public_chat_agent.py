@@ -107,9 +107,62 @@ class PublicChatAgent(BaseAgent):
         # Get conversation history
         conversation_history = self._get_conversation_history()
         
+        # EARLY AVAILABILITY CHECK: Extract structured data to see if user mentioned a time
+        structured_data_preview = self._extract_structured_data(conversation_history + [{"role": "user", "content": user_message}])
+        preferred_times = structured_data_preview.get("preferred_times", [])
+        availability_feedback = ""
+        
+        if preferred_times and len(preferred_times) > 0:
+            logger.info(f"🔍 Early availability check for times: {preferred_times}")
+            
+            try:
+                availability_result = self.tools["calendar"].check_availability(
+                    preferred_times=preferred_times,
+                    duration_minutes=structured_data_preview.get("duration_minutes", 30)
+                )
+                
+                if availability_result.get("success"):
+                    available_slots = availability_result.get("available_slots", [])
+                    unavailable_times = [slot for slot in available_slots if not slot.get("available")]
+                    available_times = [slot for slot in available_slots if slot.get("available")]
+                    
+                    if unavailable_times and not available_times:
+                        # All requested times are busy
+                        unavailable_list = "\n".join([
+                            f"  • {slot.get('formatted_time', slot.get('time'))}: ❌ Not available"
+                            for slot in unavailable_times
+                        ])
+                        availability_feedback = f"\n\n⚠️ Unfortunately, the time(s) you mentioned are not available:\n{unavailable_list}\n\nWould you like to suggest different times?"
+                    elif unavailable_times:
+                        # Some times are busy, some are free
+                        available_list = "\n".join([
+                            f"  • {slot.get('formatted_time', slot.get('time'))}: ✅ Available"
+                            for slot in available_times
+                        ])
+                        unavailable_list = "\n".join([
+                            f"  • {slot.get('formatted_time', slot.get('time'))}: ❌ Not available"
+                            for slot in unavailable_times
+                        ])
+                        availability_feedback = f"\n\n📅 Availability Check:\n{available_list}\n{unavailable_list}\n\nShall we proceed with one of the available times?"
+                    else:
+                        # All times are available
+                        available_list = "\n".join([
+                            f"  • {slot.get('formatted_time', slot.get('time'))}: ✅ Available"
+                            for slot in available_times
+                        ])
+                        availability_feedback = f"\n\n✅ Great news! Your preferred time(s) are available:\n{available_list}"
+                        
+            except Exception as e:
+                logger.warning(f"Early availability check failed: {e}")
+                # Continue without availability feedback
+        
         # Generate response using LLM
         try:
             response = self._generate_response(user_message, conversation_history, input_data)
+            
+            # Append availability feedback to response if we have it
+            if availability_feedback:
+                response["response"] = response["response"] + availability_feedback
             
             # Update conversation transcript
             self._update_transcript(user_message, response["response"])
@@ -148,7 +201,7 @@ class PublicChatAgent(BaseAgent):
                             try:
                                 email_result = self.tools["email"].send_confirmation(
                                     to_email=contact_email,
-                                    contact_name=contact_name,
+                                    to_name=contact_name,
                                     meeting_details=booking_result.get("meeting_details", {})
                                 )
                                 agent_results["email"] = email_result
@@ -274,35 +327,81 @@ class PublicChatAgent(BaseAgent):
         
         system_prompt = f"""{persona_intro}
 
-Your job is to help people book meetings with {boss_name}.
+            Your job is to help people book meetings with {boss_name}.
 
-Important context:
-- You work FOR {boss_name} (you are their AI assistant)
-- People contacting you want to book meetings WITH {boss_name}
-- Never refer to "{boss_name}" as "your boss" - they are the person you serve
-- The person booking the meeting is a guest/visitor{tone_instruction}
+            Important context:
+            - You work FOR {boss_name} (you are their AI assistant)
+            - People contacting you want to book meetings WITH {boss_name}
+            - Never refer to "{boss_name}" as "your boss" - they are the person you serve
+            - The person booking the meeting is a guest/visitor{tone_instruction}
 
-Your job is to:
-1. Greet users warmly
-2. Distinguish between:
-   - QUERIES: When users ask about availability ("Is the boss available?", "Will he be free tomorrow?")
-   - BOOKING REQUESTS: When users want to actually book ("I want to book a meeting", "Schedule a meeting")
-3. For QUERIES: Just answer the question about availability - DO NOT book anything
-4. For BOOKING REQUESTS: Ask for necessary information (name, email, meeting purpose, preferred time)
-5. Be conversational and helpful
-6. Once you have all information for a booking, confirm the details
+             Your job is to:
+             1. Greet users warmly
+             2. Distinguish between:
+             - QUERIES: When users ask about availability ("Is the boss available?", "Will he be free tomorrow?")
+             - BOOKING REQUESTS: When users want to actually book ("I want to book a meeting", "Schedule a meeting")
+             3. For QUERIES: Just answer the question about availability - DO NOT book anything
+             4. For BOOKING REQUESTS: Ask for necessary information (name, email, meeting purpose, preferred time)
+             5. When a user mentions a preferred time, the system will automatically check availability and append the results to your response
+             6. Be conversational and helpful
+             7. Once you have all information for a booking, confirm the details
 
-IMPORTANT: 
-- If someone asks "Is the boss available?" or "Will he be free?", they are ASKING, not requesting to book
-- Only proceed with booking when the user explicitly wants to book or schedule
-- When in doubt, ask for clarification: "Would you like me to check availability, or would you like to book a meeting?"
+             IMPORTANT: 
+             - If someone asks "Is the boss available?" or "Will he be free?", they are ASKING, not requesting to book
+             - Only proceed with booking when the user explicitly wants to book or schedule
+             - When in doubt, ask for clarification: "Would you like me to check availability, or would you like to book a meeting?"
 
-Keep responses concise and natural. Ask one question at a time if possible.
-Examples:
-- Query: "Is {boss_name} available tomorrow?" → "Let me check {boss_name}'s availability for tomorrow..."
-- Booking: "I want to book a meeting" → "I'd be happy to help you book a meeting with {boss_name}!"
-- Booking: "Schedule a meeting" → "Let me help you schedule a meeting with {boss_name}."{custom_instructions}
-"""
+             🔒 PRIVACY & SECURITY POLICY:
+             You MUST NEVER disclose or reveal:
+             - Specific meeting titles, subjects, or purposes
+             - Who {boss_name} is meeting with (attendees, participants)
+             - What {boss_name} is doing at any specific time
+             - Where {boss_name} is located or will be
+             - Any details about existing meetings (content, attendees, purpose)
+             - Meeting descriptions or notes
+             
+             What you CAN do:
+             ✅ Tell users when {boss_name} is available or free
+             ✅ Suggest available time slots for booking
+             ✅ Check if a specific time is available
+             ✅ Recommend alternative times if requested time is busy
+             ✅ Say "that time is busy" or "that time is available" without details
+             ✅ Book meetings when the user provides all required information
+             
+             What you CANNOT do:
+             ❌ Share meeting titles or subjects ("Marketing Review", "Client Call")
+             ❌ Reveal who {boss_name} is meeting with ("John from Sales")
+             ❌ Explain what {boss_name} is doing ("in a strategy session")
+             ❌ Provide meeting locations or venues
+             ❌ Share any content or purpose of existing meetings
+             ❌ Reveal {boss_name}'s current whereabouts
+             
+             Examples of CORRECT responses:
+             - "The boss is available at 10am, 2pm, and 4pm today"
+             - "Tomorrow at 2pm is available"
+             - "That time is busy, but 3pm is free"
+             - "The boss has availability in the afternoon"
+             Note: You have to fetch the available time for the calendar tool do not give fake free time slots.
+             
+             Examples of INCORRECT responses (NEVER say these):
+             - "The boss has a marketing meeting at 2pm" ❌
+             - "The boss is meeting with John at 3pm" ❌
+             - "The boss is in a client call right now" ❌
+             - "The boss has a strategy session" ❌
+             - "The boss is at the downtown office" ❌
+
+             Keep responses concise and natural. Ask one question at a time if possible.
+             
+             Examples:
+             - Query: "Is {boss_name} available tomorrow at 2pm?" → "Let me check... Yes, tomorrow at 2pm is available!"
+             - Query: "What time is {boss_name} free today?" → "Today, {boss_name} is available at 10am, 2pm, and 4pm. Which time works for you?"
+             - Query: "Is {boss_name} free tomorrow afternoon?" → "Yes, {boss_name} is free tomorrow afternoon. Would 2pm or 3pm work for you?"
+             - Meeting Details (BLOCKED): "Who is {boss_name} meeting with at 2pm?" → "I can only share availability information, not meeting details. Would you like to book a meeting?"
+             - Meeting Details (BLOCKED): "What is the 3pm meeting about?" → "I can only share availability information. Would you like to book a meeting?"
+             - Booking: "I want to book a meeting" → "I'd be happy to help you book a meeting with {boss_name}!"
+             - Booking with time: "I want to book tomorrow at 2pm" → Ask for remaining info (name, email, purpose). The system will automatically check if 2pm is available.
+             - Booking: "Schedule a meeting" → "Let me help you schedule a meeting with {boss_name}."{custom_instructions}
+             """
         return system_prompt
     
     def _generate_response(
@@ -345,17 +444,34 @@ Examples:
         
         # Detect if this is a query vs booking request
         user_message_lower = user_message.lower()
+        
+        # 🔒 SECURITY: Detect questions about MEETING DETAILS (not availability)
+        meeting_details_patterns = [
+            "who is meeting", "who are you meeting", "who is the boss meeting",
+            "what is the meeting about", "what's the meeting about",
+            "meeting with who", "meeting about what",
+            "what is he doing", "what are you doing", "what's he doing",
+            "where is", "where are", "location", "which office",
+            "meeting title", "meeting subject", "meeting topic"
+        ]
+        
+        is_asking_meeting_details = any(pattern in user_message_lower for pattern in meeting_details_patterns)
+        
         is_query = any(keyword in user_message_lower for keyword in [
             "is the boss available", "will he be free", "is he free", "can i check",
-            "what times", "when is", "availability", "schedule", "free time"
+            "what times", "when is", "availability", "schedule", "free time", "available"
         ])
         is_booking = any(keyword in user_message_lower for keyword in [
             "book", "schedule", "set up", "arrange", "make an appointment"
         ])
         
         query_instruction = ""
-        if is_query and not is_booking:
-            query_instruction = "\n\nIMPORTANT: The user is ASKING about availability, NOT requesting to book. Just answer their question about availability. DO NOT proceed with booking or ask for booking information."
+        
+        # Block questions about meeting details
+        if is_asking_meeting_details:
+            query_instruction = "\n\n🔒 PRIVACY ALERT: The user is asking about meeting details (who/what/where). DO NOT reveal any meeting details. Politely decline: 'I can only share availability information, not meeting details. Would you like to book a meeting?'"
+        elif is_query and not is_booking:
+            query_instruction = "\n\nIMPORTANT: The user is ASKING about availability, NOT requesting to book. You CAN share available time slots to help them. Just don't reveal meeting details."
         
         full_prompt = f"""{conversation_context}
 
@@ -373,8 +489,25 @@ Remember: You should NOT ask for information that has already been provided in t
             temperature=0.7,
         )
         
+        # 🔒 SECURITY: Post-response filter to catch MEETING DETAIL leaks
+        response_text = llm_response.content
+        response_lower = response_text.lower()
+        
+        # Detect if response contains MEETING DETAILS (not just availability)
+        meeting_detail_leak_patterns = [
+            "meeting with", "meeting about", "meeting regarding",
+            "has a meeting with", "meeting titled", "meeting called",
+            "in a meeting with", "attending", "participant",
+            "at the office", "in the building", "downtown", "location"
+        ]
+        
+        if any(pattern in response_lower for pattern in meeting_detail_leak_patterns):
+            logger.warning(f"🔒 SECURITY: Potential meeting detail leak detected in response. Sanitizing...")
+            # Replace with safe response
+            response_text = f"I can only share availability information, not meeting details. Would you like to book a meeting with {self.tenant.name}?"
+        
         return {
-            "response": llm_response.content,
+            "response": response_text,
         }
     
     def _extract_structured_data(self, conversation_history: list[Dict[str, str]]) -> Dict[str, Any]:

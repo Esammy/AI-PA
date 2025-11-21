@@ -1,10 +1,9 @@
 """
 Views for agent orchestration.
 
-Updated in Phase 4 to use new Coordinator architecture:
-- PublicChatView now uses PublicCoordinator
-- BossChatView now uses BossCoordinator
-- Old views kept for backward compatibility
+Uses Coordinator architecture:
+- PublicChatView uses PublicCoordinator
+- BossChatView uses BossCoordinator
 """
 from rest_framework import status
 from rest_framework.response import Response
@@ -13,185 +12,9 @@ from django.core.cache import cache
 from django.utils import timezone
 import logging
 
-from .orchestrator import Orchestrator
 from .coordinators import PublicCoordinator, BossCoordinator
-from tenancy.models import ROLE_PUBLIC_ASSISTANT, ROLE_BOSS_ASSISTANT
 
 logger = logging.getLogger(__name__)
-
-
-class OrchestratorTriggerView(APIView):
-    """
-    Trigger orchestrator workflow.
-    
-    POST /api/v1/agents/trigger/
-    Body: {
-        "input_data": {
-            "message": "User wants to schedule a meeting",
-            "contact_phone": "+1234567890"
-        },
-        "channel": "chat" | "webhook" (default: "chat")
-    }
-    """
-
-    def post(self, request):
-        """Trigger orchestrator with input data."""
-        tenant = getattr(request, 'tenant', None)
-        if not tenant:
-            # Fallback: try to get tenant manually
-            tenant_id = getattr(request, 'tenant_id', None)
-            if tenant_id:
-                from tenancy.models import Tenant
-                try:
-                    tenant = Tenant.objects.by_external_id(tenant_id).get()
-                    request.tenant = tenant
-                except Tenant.DoesNotExist:
-                    return Response(
-                        {'error': 'Tenant not found'},
-                        status=status.HTTP_404_NOT_FOUND,
-                    )
-
-        if not tenant:
-            return Response(
-                {'error': 'Tenant not available. Ensure you are authenticated.'},
-                status=status.HTTP_401_UNAUTHORIZED,
-            )
-
-        input_data = request.data.get('input_data', {})
-        channel = request.data.get('channel', 'chat')  # Default to chat
-
-        if not input_data:
-            return Response(
-                {'error': 'input_data is required'},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-
-        try:
-            orchestrator = Orchestrator(tenant=tenant)
-            result = orchestrator.execute(input_data=input_data, channel=channel)
-
-            # Include chat response if available
-            response_data = {
-                'success': result['success'],
-                'request_id': result['request_id'],
-                'status': result['status'],
-                'plan': result.get('plan'),
-                'agent_results': result.get('agent_results', {}),
-                'error': result.get('error'),
-            }
-            
-            # Add chat-specific fields
-            if result.get('chat_response'):
-                response_data['chat_response'] = result['chat_response']
-            if result.get('conversation_id'):
-                response_data['conversation_id'] = result['conversation_id']
-
-            return Response(
-                response_data,
-                status=status.HTTP_200_OK if result['success'] else status.HTTP_500_INTERNAL_SERVER_ERROR,
-            )
-
-        except Exception as e:
-            return Response(
-                {
-                    'success': False,
-                    'error': str(e),
-                    'message': 'Orchestrator execution failed',
-                },
-                status=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            )
-
-
-class ChatView(APIView):
-    """
-    Legacy chat endpoint for meeting booking conversations.
-    
-    DEPRECATED: Use PublicChatView (/api/v1/agents/chat/public/) instead.
-    
-    This endpoint is kept for backward compatibility and will be removed in a future version.
-    It routes to the old orchestrator flow.
-    
-    POST /api/v1/agents/chat/
-    Body: {
-        "message": "I want to book a meeting",
-        "conversation_id": "optional-uuid"
-    }
-    """
-
-    def post(self, request):
-        """Handle chat message (legacy flow)."""
-        logger.warning(
-            "Legacy ChatView used. Please migrate to PublicChatView "
-            "(/api/v1/agents/chat/public/) for better performance."
-        )
-        
-        tenant = getattr(request, 'tenant', None)
-        if not tenant:
-            tenant_id = getattr(request, 'tenant_id', None)
-            if tenant_id:
-                from tenancy.models import Tenant
-                try:
-                    tenant = Tenant.objects.by_external_id(tenant_id).get()
-                    request.tenant = tenant
-                except Tenant.DoesNotExist:
-                    return Response(
-                        {'error': 'Tenant not found'},
-                        status=status.HTTP_404_NOT_FOUND,
-                    )
-
-        if not tenant:
-            return Response(
-                {'error': 'Tenant not available. Ensure you are authenticated.'},
-                status=status.HTTP_401_UNAUTHORIZED,
-            )
-
-        message = request.data.get('message', '')
-        conversation_id = request.data.get('conversation_id')
-
-        if not message:
-            return Response(
-                {'error': 'message is required'},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-
-        try:
-            # Use old orchestrator flow for backward compatibility
-            orchestrator = Orchestrator(tenant=tenant)
-            result = orchestrator.execute(
-                input_data={
-                    'message': message,
-                    'conversation_id': conversation_id,
-                    'agent_role': ROLE_PUBLIC_ASSISTANT,  # default legacy chat acts as public
-                },
-                channel='chat',
-            )
-
-            return Response(
-                {
-                    'success': result['success'],
-                    'request_id': result['request_id'],
-                    'status': result['status'],
-                    'chat_response': result.get('chat_response'),
-                    'conversation_id': result.get('conversation_id'),
-                    'needs_more_info': result.get('status') == 'needs_more_info',
-                    'agent_results': result.get('agent_results', {}),
-                    'error': result.get('error'),
-                    '_deprecated': True,
-                    '_migration_notice': 'Please use /api/v1/agents/chat/public/ instead',
-                },
-                status=status.HTTP_200_OK,
-            )
-
-        except Exception as e:
-            logger.error(f"Legacy chat error: {e}", exc_info=True)
-            return Response(
-                {
-                    'success': False,
-                    'error': str(e),
-                    'message': 'Chat processing failed',
-                },
-                status=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            )
 
 
 class PublicChatView(APIView):
@@ -381,6 +204,8 @@ class BossChatView(APIView):
                 },
                 status=status.HTTP_500_INTERNAL_SERVER_ERROR,
             )
+
+
 class OrchestratorStatusView(APIView):
     """
     Get orchestrator status and recent executions.
