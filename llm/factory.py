@@ -145,6 +145,8 @@ class LLMProviderFactory:
     ) -> LLMResponse:
         """
         Generate response with automatic fallback and usage tracking.
+        
+        Tries all available providers in fallback order until one succeeds.
 
         Args:
             prompt: User prompt
@@ -157,33 +159,58 @@ class LLMProviderFactory:
             LLMResponse with generated content
 
         Raises:
-            RuntimeError: If no providers are available
+            RuntimeError: If all providers fail
         """
-        provider = cls.get_provider_with_fallback(provider_name)
-        if not provider:
-            raise RuntimeError("No LLM providers available")
-
-        try:
-            response = provider.generate(prompt, system_prompt=system_prompt, **kwargs)
-
-            # Track usage
-            cls._track_usage(tenant, provider, response)
-
-            return response
-        except Exception as e:
-            logger.error(f"Provider {provider.get_provider_name()} failed: {e}")
-            # Try fallback
-            if provider_name:
-                fallback_provider = cls.get_provider_with_fallback()
-                if fallback_provider and fallback_provider.get_provider_name() != provider.get_provider_name():
-                    logger.info(f"Falling back to {fallback_provider.get_provider_name()}")
-                    try:
-                        response = fallback_provider.generate(prompt, system_prompt=system_prompt, **kwargs)
-                        cls._track_usage(tenant, fallback_provider, response)
-                        return response
-                    except Exception as fallback_error:
-                        logger.error(f"Fallback provider also failed: {fallback_error}")
-            raise RuntimeError(f"All LLM providers failed: {e}") from e
+        if not cls._providers:
+            cls.initialize()
+        
+        # Build list of providers to try
+        providers_to_try = []
+        if provider_name:
+            # Start with preferred provider, then fallback order
+            providers_to_try.append(provider_name.lower())
+            providers_to_try.extend([p for p in cls._fallback_order if p != provider_name.lower()])
+        else:
+            # Use default fallback order
+            providers_to_try = cls._fallback_order.copy()
+        
+        last_error = None
+        attempted_providers = []
+        
+        for name in providers_to_try:
+            provider = cls._providers.get(name)
+            if not provider or not provider.is_available():
+                logger.debug(f"Skipping unavailable provider: {name}")
+                continue
+            
+            attempted_providers.append(name)
+            
+            try:
+                logger.info(f"Attempting LLM generation with provider: {name}")
+                response = provider.generate(prompt, system_prompt=system_prompt, **kwargs)
+                
+                # Track usage
+                cls._track_usage(tenant, provider, response)
+                
+                logger.info(f"✓ Successfully generated response using {name}")
+                return response
+                
+            except Exception as e:
+                last_error = e
+                logger.warning(
+                    f"Provider {name} failed: {e}. "
+                    f"Trying next provider if available..."
+                )
+                continue
+        
+        # All providers failed
+        error_msg = (
+            f"All LLM providers failed. "
+            f"Attempted: {', '.join(attempted_providers)}. "
+            f"Last error: {last_error}"
+        )
+        logger.error(error_msg)
+        raise RuntimeError(error_msg)
 
     @classmethod
     def stream_with_tracking(

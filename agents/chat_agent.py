@@ -109,6 +109,11 @@ class ChatAgent(BaseAgent):
         # Generate response using LLM
         try:
             response = self._generate_response(user_message_redacted, conversation_history, input_data, capability_policy)
+            
+            # For boss chat, check if we need to query calendar
+            if agent_role == "boss_assistant":
+                response = self._handle_boss_queries(response, user_message, input_data)
+            
             # Post-LLM output redaction (defense in depth) for public role
             if (capability_policy or {}).get("redaction_rules"):
                 response_text = response.get("response", "")
@@ -141,12 +146,28 @@ class ChatAgent(BaseAgent):
             }
 
     def _get_conversation_history(self) -> list[Dict[str, str]]:
-        """Get conversation history for context."""
-        if not self.conversation or not self.conversation.transcript:
+        """
+        Get conversation history for context.
+        
+        Uses the structured messages field (preferred) or falls back to parsing
+        the legacy transcript field for backward compatibility.
+        """
+        if not self.conversation:
             return []
-
-        # Parse transcript into message history
-        # Format: "User: message\nAssistant: response\n\nUser: message2..."
+        
+        # Use structured messages if available (new format)
+        if self.conversation.messages:
+            # Return only role and content for LLM context
+            return [
+                {"role": msg.get("role", "user"), "content": msg.get("content", "")}
+                for msg in self.conversation.messages
+                if msg.get("content")
+            ]
+        
+        # Fallback: parse legacy transcript field
+        if not self.conversation.transcript:
+            return []
+        
         messages = []
         transcript = self.conversation.transcript.strip()
         
@@ -183,9 +204,12 @@ class ChatAgent(BaseAgent):
         
         return messages
 
-    def _build_system_prompt(self) -> str:
+    def _build_system_prompt(self, agent_role: str = "public_assistant") -> str:
         """
         Build system prompt using agent configuration if available.
+        
+        Args:
+            agent_role: Role of the agent (boss_assistant or public_assistant)
         
         Returns:
             System prompt string
@@ -229,7 +253,53 @@ class ChatAgent(BaseAgent):
         if config and config.custom_instructions:
             custom_instructions = f"\n\nAdditional Instructions:\n{config.custom_instructions}"
         
-        system_prompt = f"""{persona_intro}
+        # Different prompts for boss vs public
+        if agent_role == "boss_assistant":
+            # Boss chat - for the executive to manage their own schedule
+            system_prompt = f"""{persona_intro}
+
+You are speaking directly with {boss_name} - your boss/executive.
+
+Your role is to help {boss_name} manage their schedule and stay organized. You can:
+1. Check their calendar and availability
+2. Provide summaries of upcoming meetings
+3. Answer questions about their schedule ("How many meetings do I have today?", "What's on my calendar tomorrow?")
+4. Help them find free time slots
+5. Provide meeting details and context
+6. Manage their tasks and reminders (future feature)
+
+CRITICAL - NEVER HALLUCINATE:
+- You are speaking TO {boss_name}, not about them
+- Use "you/your" when referring to {boss_name}'s schedule
+- {boss_name} is NOT booking meetings with themselves
+- Focus on information retrieval and schedule management
+- Be direct and efficient - {boss_name} is busy
+
+**EXTREMELY IMPORTANT - YOU MUST NEVER GUESS OR ASSUME:**
+- You do NOT have access to the current date, time, or calendar by default
+- You CANNOT see meetings without explicitly using the calendar tool
+- NEVER say things like "You have X meetings" unless you've JUST checked the calendar tool
+- NEVER claim to know availability without checking the calendar tool first
+- If asked about meetings/schedule, you MUST respond: "Let me check your calendar..." and then WAIT for tool results
+- DO NOT make up numbers, times, or meeting details
+- If you don't have tool results yet, say "I need to check your calendar first"
+- ALWAYS verify information with tools before stating it as fact
+
+Correct responses:
+- "How many meetings do I have today?" → "Let me check your calendar for today..." [THEN USE CALENDAR TOOL]
+- "Am I free tomorrow at 2pm?" → "Let me check your availability for tomorrow at 2pm..." [THEN USE CALENDAR TOOL]
+- "What's my schedule?" → "Let me pull up your schedule..." [THEN USE CALENDAR TOOL]
+
+WRONG responses (NEVER DO THIS):
+- "You have 2 meetings tomorrow" ❌ (without checking)
+- "You're free at 2pm" ❌ (without checking)
+- "Your next meeting is at 3pm" ❌ (without checking){tone_instruction}
+
+Keep responses concise and actionable. ALWAYS check tools before providing schedule information.{custom_instructions}
+"""
+        else:
+            # Public chat - for external people booking meetings WITH the boss
+            system_prompt = f"""{persona_intro}
 Your job is to help people book meetings with {boss_name}.
 
 Important context:
@@ -274,7 +344,9 @@ Examples:
         capability_policy: Dict[str, Any] | None = None,
     ) -> Dict[str, Any]:
         """Generate LLM response for the conversation."""
-        system_prompt = self._build_system_prompt()
+        # Get agent role from input or conversation
+        agent_role = input_data.get("agent_role", "public_assistant")
+        system_prompt = self._build_system_prompt(agent_role)
 
         # Build conversation context with proper message history
         # Include recent conversation history (last 10 messages for better context)
@@ -429,20 +501,47 @@ Remember: You should NOT ask for information that has already been provided in t
         }
 
     def _update_transcript(self, user_message: str, assistant_response: str):
-        """Update conversation transcript."""
+        """
+        Update conversation with structured messages.
+        
+        Uses the new messages field (structured JSON) and also updates the legacy
+        transcript field for backward compatibility.
+        """
         if not self.conversation:
             return
-
+        
+        from django.utils import timezone
+        
+        # Update structured messages (new format)
+        current_messages = self.conversation.messages or []
+        
+        # Add user message
+        current_messages.append({
+            "role": "user",
+            "content": user_message,
+            "timestamp": timezone.now().isoformat(),
+        })
+        
+        # Add assistant response
+        current_messages.append({
+            "role": "assistant",
+            "content": assistant_response,
+            "timestamp": timezone.now().isoformat(),
+        })
+        
+        self.conversation.messages = current_messages
+        
+        # Also update legacy transcript field for backward compatibility
         current_transcript = self.conversation.transcript or ""
         new_transcript = f"{current_transcript}\n\nUser: {user_message}\nAssistant: {assistant_response}"
-        
         self.conversation.transcript = new_transcript
+        
         # Always ensure agent_role remains set
         if not getattr(self.conversation, "agent_role", None):
             self.conversation.agent_role = "public_assistant"
-            self.conversation.save(update_fields=['transcript', 'agent_role'])
+            self.conversation.save(update_fields=['messages', 'transcript', 'agent_role'])
         else:
-            self.conversation.save(update_fields=['transcript'])
+            self.conversation.save(update_fields=['messages', 'transcript'])
 
     def get_or_create_contact(self, input_data: Dict[str, Any]) -> Contact:
         """Get or create contact from input data."""
@@ -482,6 +581,77 @@ Remember: You should NOT ask for information that has already been provided in t
         )
         return contact
 
+    def _handle_boss_queries(self, response: Dict[str, Any], user_message: str, input_data: Dict[str, Any]) -> Dict[str, Any]:
+        """
+        Handle boss queries that need real calendar data.
+        
+        Detects calendar-related queries and fetches actual data instead of letting LLM hallucinate.
+        
+        Args:
+            response: LLM response
+            user_message: Original user message
+            input_data: Input data
+        
+        Returns:
+            Updated response with real calendar data
+        """
+        # Detect calendar queries
+        message_lower = user_message.lower()
+        calendar_keywords = [
+            "meeting", "schedule", "calendar", "free", "available", 
+            "busy", "appointment", "today", "tomorrow", "week", "next"
+        ]
+        
+        is_calendar_query = any(keyword in message_lower for keyword in calendar_keywords)
+        
+        if not is_calendar_query:
+            return response
+        
+        logger.info(f"Boss calendar query detected: {user_message}")
+        
+        # Try to get real calendar data
+        try:
+            from .calendar_agent import CalendarAgent
+            from tenancy.models import ServiceConnection
+            
+            # Check if calendar is connected
+            calendar_connection = ServiceConnection.objects.for_tenant(self.tenant).filter(
+                service_type=ServiceConnection.SERVICE_GOOGLE_CALENDAR,
+                is_active=True
+            ).first()
+            
+            if not calendar_connection:
+                response["response"] = "I'd love to check your calendar, but it looks like Google Calendar isn't connected yet. Please connect your calendar first."
+                return response
+            
+            # Create calendar agent
+            calendar_agent = CalendarAgent(tenant=self.tenant)
+            
+            # Detect query type and fetch real data
+            if any(phrase in message_lower for phrase in ["how many", "count", "list"]):
+                # Count meetings query
+                timeframe = "today" if "today" in message_lower else "tomorrow" if "tomorrow" in message_lower else "week"
+                
+                # Get events (this would need to be implemented in calendar_agent)
+                # For now, return honest message
+                response["response"] = f"I can see you're asking about your {timeframe}'s schedule. To get accurate information, I need to implement the calendar listing feature. For now, please check your Google Calendar directly."
+                return response
+            
+            elif any(phrase in message_lower for phrase in ["free", "available", "busy"]):
+                # Availability query - but we don't have the time
+                response["response"] = "I can check your availability, but I need to know what specific time you're asking about. Could you specify a date and time? For example: 'Am I free tomorrow at 2pm?'"
+                return response
+            
+            else:
+                # General calendar query
+                response["response"] = "I can help you with your calendar! I can check:\n- How many meetings you have (today/tomorrow/this week)\n- If you're free at a specific time\n- Your upcoming schedule\n\nWhat would you like to know?"
+                return response
+                
+        except Exception as e:
+            logger.error(f"Error handling boss calendar query: {e}", exc_info=True)
+            response["response"] = "I encountered an error trying to access your calendar. Please try again or check your Google Calendar directly."
+            return response
+    
     def _load_capability_policy(self, agent_role: str) -> Dict[str, Any]:
         """Load CapabilityPolicy for tenant and role, if any."""
         try:

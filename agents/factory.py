@@ -11,6 +11,8 @@ from .chat_agent import ChatAgent
 from .calendar_agent import CalendarAgent
 from .email_agent import EmailAgent
 from .reporting_agent import ReportingAgent
+from .public_chat_agent import PublicChatAgent
+from .boss_chat_agent import BossChatAgent
 
 logger = logging.getLogger(__name__)
 
@@ -23,6 +25,8 @@ class AgentFactory:
         "calendar": CalendarAgent,
         "email": EmailAgent,
         "reporting": ReportingAgent,
+        "public_chat_agent": PublicChatAgent,
+        "boss_chat_agent": BossChatAgent,
     }
 
     @classmethod

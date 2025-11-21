@@ -69,6 +69,7 @@ INSTALLED_APPS = [
     'llm',
     'agents',
     'services',
+    'tools',
 
     'django.contrib.admin',
     'django.contrib.auth',
@@ -134,10 +135,18 @@ REST_FRAMEWORK = {
 
 CACHES = {
     'default': {
-        'BACKEND': 'django.core.cache.backends.locmem.LocMemCache',
-        'LOCATION': 'ai-assistant-cache',
+        'BACKEND': 'django.core.cache.backends.db.DatabaseCache',
+        'LOCATION': 'django_cache_table',
+        'OPTIONS': {
+            'MAX_ENTRIES': 5000,
+            'CULL_FREQUENCY': 3,
+        }
     }
 }
+
+# Note: Run 'python manage.py createcachetable' to create the cache table
+# For development, you can also use LocMemCache:
+# 'BACKEND': 'django.core.cache.backends.locmem.LocMemCache',
 
 SUPABASE_CONFIG = {
     'url': env('SUPABASE_URL'),
@@ -250,50 +259,47 @@ OAUTH_REDIRECT_URL_WHITELIST = env.list('OAUTH_REDIRECT_URL_WHITELIST', default=
 FIELD_ENCRYPTION_KEY = env('FIELD_ENCRYPTION_KEY', default='').strip()
 
 if not FIELD_ENCRYPTION_KEY:
-    # Generate a Fernet key for development (NOT for production!)
-    # WARNING: This key will change on each server restart, making previously encrypted data unreadable
-    try:
-        from cryptography.fernet import Fernet
-        # Generate a proper Fernet key (32 bytes, base64-encoded)
-        generated_key_bytes = Fernet.generate_key()
-        FIELD_ENCRYPTION_KEY = generated_key_bytes.decode('utf-8')
-        
-        if DEBUG:
-            logger = logging.getLogger(__name__)
-            logger.warning(
-                "FIELD_ENCRYPTION_KEY not set in environment. Using generated key for development. "
-                "WARNING: This key will change on restart, making encrypted data unreadable! "
-                "Set FIELD_ENCRYPTION_KEY in .env file for production! "
-                "Generate with: python -c \"from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())\""
-            )
-    except ImportError:
-        # Fallback if cryptography not available (shouldn't happen as it's a dependency)
-        import secrets
+    if DEBUG:
+        # Development mode: Use a fixed key for testing (DO NOT USE IN PRODUCTION)
+        # This allows development without .env, but warns about the risk
         import base64
-        # Generate 32 random bytes and base64 encode them (url-safe)
-        key_bytes = secrets.token_bytes(32)
-        FIELD_ENCRYPTION_KEY = base64.urlsafe_b64encode(key_bytes).decode('utf-8')
+        # Fixed development key - predictable but consistent across restarts
+        DEV_KEY_BASE = "dev_encryption_key_DO_NOT_USE_IN_PRODUCTION_"
+        # Pad to 32 bytes and base64 encode to create valid Fernet key
+        dev_key_bytes = (DEV_KEY_BASE + "=" * (32 - len(DEV_KEY_BASE)))[:32].encode()
+        FIELD_ENCRYPTION_KEY = base64.urlsafe_b64encode(dev_key_bytes).decode('utf-8')
         
-        if DEBUG:
-            logger = logging.getLogger(__name__)
-            logger.warning(
-                "FIELD_ENCRYPTION_KEY not set and cryptography not available. "
-                "Using fallback key generation. This is not recommended!"
-            )
+        logger = logging.getLogger(__name__)
+        logger.warning(
+            "⚠️  FIELD_ENCRYPTION_KEY not set - using FIXED development key. "
+            "This key is consistent across restarts but is NOT SECURE. "
+            "For production, generate a secure key with: "
+            "python -c \"from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())\""
+        )
+    else:
+        # Production mode: MUST have encryption key set
+        raise ValueError(
+            "FIELD_ENCRYPTION_KEY is required in production! "
+            "This key encrypts sensitive OAuth tokens and must be set in your .env file. "
+            "Generate a secure key with: "
+            "python -c \"from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())\" "
+            "Then add it to your .env file as: FIELD_ENCRYPTION_KEY=<your_generated_key>"
+        )
 else:
     # Validate the provided key format
     try:
         from cryptography.fernet import Fernet
         # Try to create a Fernet instance with the key to validate it
         Fernet(FIELD_ENCRYPTION_KEY.encode('utf-8'))
+        logger = logging.getLogger(__name__)
+        logger.info("✓ FIELD_ENCRYPTION_KEY validated successfully")
     except (ValueError, ImportError) as e:
-        if DEBUG:
-            logger = logging.getLogger(__name__)
-            logger.error(
-                f"FIELD_ENCRYPTION_KEY is invalid: {e}. "
-                "Generate a valid key with: python -c \"from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())\""
-            )
-        # Don't raise here - let the package raise the error with a clearer message
+        raise ValueError(
+            f"FIELD_ENCRYPTION_KEY is invalid: {e}. "
+            "The key must be a valid Fernet key (32 url-safe base64-encoded bytes). "
+            "Generate a valid key with: "
+            "python -c \"from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())\""
+        )
 
 # Default timezone for new tenants (if not specified)
 # Must be a valid IANA timezone identifier

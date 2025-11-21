@@ -462,7 +462,8 @@ class Conversation(TenantAwareModel):
     )
     channel = models.CharField(max_length=32, choices=CHANNEL_CHOICES)
     subject = models.CharField(max_length=255, blank=True)
-    transcript = models.TextField(blank=True)
+    transcript = models.TextField(blank=True)  # Deprecated: use messages instead
+    messages = models.JSONField(default=list, blank=True, help_text="Structured conversation messages [{'role': 'user'|'assistant', 'content': '...', 'timestamp': '...'}]")
     summary = models.TextField(blank=True)
     embedding = models.JSONField(default=list, blank=True)
     metadata = models.JSONField(default=dict, blank=True)

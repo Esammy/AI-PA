@@ -35,6 +35,10 @@ class CalendarAgent(BaseAgent):
         super().__init__(tenant, **kwargs)
         self.oauth_service = None
         self._check_oauth_service()
+        # Track conflict information for better error messages and log throttling
+        self._last_conflict_event: dict | None = None
+        self._conflict_log_counter: int = 0
+        self._conflict_log_suppressed: bool = False
 
     def _check_oauth_service(self):
         """Check if Google OAuth service is available."""
@@ -519,6 +523,11 @@ class CalendarAgent(BaseAgent):
 
         # Use database transaction with locking to prevent concurrent bookings
         try:
+            # Reset conflict tracking for each booking attempt
+            self._last_conflict_event = None
+            self._conflict_log_counter = 0
+            self._conflict_log_suppressed = False
+
             with transaction.atomic():
                 # Lock service connection to prevent concurrent access
                 # This ensures only one booking can proceed at a time for this calendar
@@ -534,10 +543,28 @@ class CalendarAgent(BaseAgent):
                 )
 
                 if not meeting_time:
+                    conflict_event = getattr(self, "_last_conflict_event", None)
+                    error_message = "Could not find available time slot. Please try a different time or contact support."
+                    calendar_blocked = False
+                    if conflict_event:
+                        user_tz = self._get_user_timezone()
+                        start_local = conflict_event["start"].astimezone(user_tz)
+                        end_local = conflict_event["end"].astimezone(user_tz)
+                        title = conflict_event.get("title") or "another event"
+                        duration_hours = conflict_event.get("duration_hours", 0)
+                        if duration_hours >= 12:
+                            calendar_blocked = True
+                            error_message = (
+                                f"The calendar is blocked by '{title}' from "
+                                f"{start_local.strftime('%A, %b %d at %I:%M %p')} "
+                                f"to {end_local.strftime('%A, %b %d at %I:%M %p')}. "
+                                "Please choose a time outside this window."
+                            )
                     return {
                         "success": False,
-                        "error": "Could not find available time slot. Please try a different time or contact support.",
+                        "error": error_message,
                         "suggest_alternatives": True,
+                        "calendar_blocked": calendar_blocked,
                     }
                 
                 # Double-check availability WITHIN transaction
@@ -558,10 +585,28 @@ class CalendarAgent(BaseAgent):
                     )
                     
                     if not meeting_time:
+                        conflict_event = getattr(self, "_last_conflict_event", None)
+                        error_message = "The requested time slot is not available, and we couldn't find an alternative. Please try a different time."
+                        calendar_blocked = False
+                        if conflict_event:
+                            user_tz = self._get_user_timezone()
+                            start_local = conflict_event["start"].astimezone(user_tz)
+                            end_local = conflict_event["end"].astimezone(user_tz)
+                            title = conflict_event.get("title") or "another event"
+                            duration_hours = conflict_event.get("duration_hours", 0)
+                            if duration_hours >= 12:
+                                calendar_blocked = True
+                                error_message = (
+                                    f"The calendar is blocked by '{title}' from "
+                                    f"{start_local.strftime('%A, %b %d at %I:%M %p')} "
+                                    f"to {end_local.strftime('%A, %b %d at %I:%M %p')}. "
+                                    "Please choose a time outside this window."
+                                )
                         return {
                             "success": False,
-                            "error": "The requested time slot is not available, and we couldn't find an alternative. Please try a different time.",
+                            "error": error_message,
                             "suggest_alternatives": True,
+                            "calendar_blocked": calendar_blocked,
                         }
 
                 # Prepare event data
@@ -694,6 +739,62 @@ class CalendarAgent(BaseAgent):
                 "error": f"Failed to create calendar event: {str(e)}",
             }
 
+    def _check_overlap_in_database(
+        self,
+        start_time: datetime,
+        end_time: datetime,
+        exclude_event_id: str | None = None,
+    ) -> bool:
+        """
+        Check if time slot overlaps with existing events in database.
+        
+        This provides an additional layer of protection against double-booking
+        by checking the local database in addition to Google Calendar.
+        
+        Args:
+            start_time: Start datetime (timezone-aware)
+            end_time: End datetime (timezone-aware)
+            exclude_event_id: Optional event ID to exclude from check (for updates)
+            
+        Returns:
+            True if overlap exists, False if slot is free
+        """
+        try:
+            # Ensure times are timezone-aware
+            if timezone.is_naive(start_time):
+                start_time = timezone.make_aware(start_time)
+            if timezone.is_naive(end_time):
+                end_time = timezone.make_aware(end_time)
+            
+            # Query for overlapping events in database
+            # Two events overlap if: (end_time > other_start) AND (start_time < other_end)
+            query = CalendarEvent.objects.for_tenant(self.tenant).filter(
+                start_at__lt=end_time,  # Other event starts before our end time
+                end_at__gt=start_time,  # Other event ends after our start time
+                status=CalendarEvent.STATUS_SCHEDULED,  # Only check active events
+            )
+            
+            # Exclude specific event if provided (for update operations)
+            if exclude_event_id:
+                query = query.exclude(external_id=exclude_event_id)
+            
+            overlapping_events = query.exists()
+            
+            if overlapping_events:
+                logger.warning(
+                    f"Database overlap detected for {start_time} - {end_time}. "
+                    f"Found conflicting event(s) in database."
+                )
+                return True
+            
+            logger.debug(f"No database overlap for {start_time} - {end_time}")
+            return False
+            
+        except Exception as e:
+            logger.error(f"Error checking database overlap: {e}", exc_info=True)
+            # On error, assume overlap exists (fail safe - don't allow double booking)
+            return True
+
     def _check_time_slot_available(
         self,
         service_connection: ServiceConnection,
@@ -703,6 +804,8 @@ class CalendarAgent(BaseAgent):
         """
         Check if a specific time slot is available in Google Calendar.
         
+        Google Calendar is the source of truth. Database is only used as fallback.
+        
         Args:
             service_connection: ServiceConnection instance
             start_time: Start datetime (timezone-aware)
@@ -711,13 +814,19 @@ class CalendarAgent(BaseAgent):
         Returns:
             True if slot is available, False if conflicted
         """
+        # FIRST: Check Google Calendar API (source of truth)
         if not self.oauth_service:
-            # If OAuth not available, assume available (fallback)
-            return True
+            # If OAuth not available, fallback to database check
+            logger.warning("OAuth service not available, falling back to database check")
+            return not self._check_overlap_in_database(start_time, end_time)
         
         try:
+            logger.info(f"Checking Google Calendar availability for {start_time} to {end_time}")
+            
             calendar_service = self.oauth_service.get_calendar_service(service_connection)
             calendar_id = self._resolve_calendar_id(service_connection)
+            
+            logger.debug(f"Using calendar ID: {calendar_id}")
             
             # Ensure times are timezone-aware and convert to UTC for Google Calendar API
             if timezone.is_naive(start_time):
@@ -733,7 +842,7 @@ class CalendarAgent(BaseAgent):
             time_min = start_time_utc.strftime('%Y-%m-%dT%H:%M:%SZ')
             time_max = end_time_utc.strftime('%Y-%m-%dT%H:%M:%SZ')
             
-            logger.info(f"Checking availability: {start_time} to {end_time} (UTC: {time_min} to {time_max})")
+            logger.info(f"Querying Google Calendar API: {time_min} to {time_max}")
             
             # Query for events in the time range (with a small buffer to catch overlapping events)
             # Query slightly before start and after end to catch events that overlap
@@ -749,7 +858,11 @@ class CalendarAgent(BaseAgent):
             ).execute()
             
             events = events_result.get('items', [])
-            logger.info(f"Found {len(events)} events in time range")
+            logger.info(f"✓ Google Calendar returned {len(events)} event(s) in time range")
+            
+            if len(events) == 0:
+                logger.info(f"✓ Time slot {start_time} - {end_time} is AVAILABLE (no conflicts in Google Calendar)")
+                return True
             
             # Check for conflicts
             for event in events:
@@ -802,20 +915,42 @@ class CalendarAgent(BaseAgent):
                         # Which means: (end_time > evt_start) AND (start_time < evt_end)
                         if end_time_utc > evt_start_utc and start_time_utc < evt_end_utc:
                             # There's an overlap - slot is not available
-                            logger.warning(f"Time slot conflict detected: {start_time_utc} - {end_time_utc} overlaps with existing event {evt_start_utc} - {evt_end_utc} (title: {event.get('summary', 'Unknown')})")
+                            duration_hours = (evt_end_utc - evt_start_utc).total_seconds() / 3600.0
+                            self._last_conflict_event = {
+                                "title": event.get('summary', 'Unknown'),
+                                "start": evt_start_utc,
+                                "end": evt_end_utc,
+                                "duration_hours": duration_hours,
+                            }
+                            self._conflict_log_counter += 1
+                            if self._conflict_log_counter <= 5:
+                                logger.info(
+                                    "Time slot conflict detected: %s - %s overlaps with existing event %s - %s (title: %s)",
+                                    start_time_utc,
+                                    end_time_utc,
+                                    evt_start_utc,
+                                    evt_end_utc,
+                                    event.get('summary', 'Unknown'),
+                                )
+                            elif not self._conflict_log_suppressed:
+                                logger.info("Multiple time slot conflicts detected; suppressing further conflict logs for this booking.")
+                                self._conflict_log_suppressed = True
                             return False
                     except Exception as e:
                         logger.warning(f"Failed to parse event time: {e}, event: {event}")
                         continue
             
-            logger.info(f"Time slot {start_time} - {end_time} is available")
+            logger.info(f"✓ Time slot {start_time} - {end_time} is AVAILABLE (checked all events, no conflicts)")
             return True
             
         except Exception as e:
-            logger.error(f"Failed to check time slot availability: {e}", exc_info=True)
-            # On error, log but return False to be safe (don't double-book)
-            logger.warning("Assuming slot is NOT available due to error (safety measure)")
-            return False
+            logger.error(f"❌ ERROR checking Google Calendar availability: {e}", exc_info=True)
+            logger.error(f"Error type: {type(e).__name__}")
+            logger.error(f"Error details: {str(e)}")
+            # On error checking Google Calendar, fallback to database check
+            # Don't automatically assume slot is busy - this causes false "busy" responses
+            logger.warning("⚠️  Google Calendar check failed, falling back to database check")
+            return not self._check_overlap_in_database(start_time, end_time)
 
     def _book_meeting_with_retry(
         self,

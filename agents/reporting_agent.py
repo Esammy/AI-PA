@@ -147,42 +147,90 @@ class ReportingAgent(BaseAgent):
             "email": self.tenant.primary_contact_email or "",
             "phone": "",  # TODO: Get from preferences
             "whatsapp": "",  # TODO: Get from preferences
-            "slack_webhook": "",  # TODO: Get from preferences
+            "slack_channel": "",  # TODO: Get from preferences
             "telegram_chat_id": "",  # TODO: Get from preferences
         }
 
     def _send_whatsapp(self, boss_contact: Dict[str, str], message: str) -> Dict[str, Any]:
-        """Send WhatsApp notification (Phase 1 - placeholder)."""
-        # TODO: Implement Twilio WhatsApp API
-        logger.info(f"Would send WhatsApp to {boss_contact.get('whatsapp')}: {message}")
-        return {
-            "success": True,
-            "channel_used": "whatsapp",
-            "notification_sent": True,
-            "message": "WhatsApp notification sent (placeholder)",
-        }
+        """Send WhatsApp notification via Twilio."""
+        from services.notifications import WhatsAppService
+        
+        whatsapp_number = boss_contact.get('whatsapp')
+        if not whatsapp_number:
+            logger.warning("Boss WhatsApp number not configured")
+            return {
+                "success": False,
+                "error": "WhatsApp number not configured",
+            }
+        
+        service = WhatsAppService()
+        result = service.send_message(whatsapp_number, message)
+        
+        if result.get("success"):
+            return {
+                "success": True,
+                "channel_used": "whatsapp",
+                "notification_sent": True,
+                "message_sid": result.get("message_sid"),
+            }
+        else:
+            return {
+                "success": False,
+                "channel_used": "whatsapp",
+                "error": result.get("error", "Unknown error"),
+            }
 
     def _send_slack(self, boss_contact: Dict[str, str], message: str) -> Dict[str, Any]:
-        """Send Slack notification (Phase 1 - placeholder)."""
-        # TODO: Implement Slack webhook/API
-        logger.info(f"Would send Slack notification: {message}")
-        return {
-            "success": True,
-            "channel_used": "slack",
-            "notification_sent": True,
-            "message": "Slack notification sent (placeholder)",
-        }
+        """Send Slack notification via webhook or API."""
+        from services.notifications import SlackService
+        
+        slack_channel = boss_contact.get('slack_channel')
+        
+        service = SlackService()
+        result = service.send_message(message, channel=slack_channel)
+        
+        if result.get("success"):
+            return {
+                "success": True,
+                "channel_used": "slack",
+                "notification_sent": True,
+                "method": result.get("method"),
+            }
+        else:
+            return {
+                "success": False,
+                "channel_used": "slack",
+                "error": result.get("error", "Unknown error"),
+            }
 
     def _send_telegram(self, boss_contact: Dict[str, str], message: str) -> Dict[str, Any]:
-        """Send Telegram notification (Phase 1 - placeholder)."""
-        # TODO: Implement Telegram Bot API
-        logger.info(f"Would send Telegram notification: {message}")
-        return {
-            "success": True,
-            "channel_used": "telegram",
-            "notification_sent": True,
-            "message": "Telegram notification sent (placeholder)",
-        }
+        """Send Telegram notification via Bot API."""
+        from services.notifications import TelegramService
+        
+        telegram_chat_id = boss_contact.get('telegram_chat_id')
+        if not telegram_chat_id:
+            logger.warning("Boss Telegram chat ID not configured")
+            return {
+                "success": False,
+                "error": "Telegram chat ID not configured",
+            }
+        
+        service = TelegramService()
+        result = service.send_message(telegram_chat_id, message)
+        
+        if result.get("success"):
+            return {
+                "success": True,
+                "channel_used": "telegram",
+                "notification_sent": True,
+                "message_id": result.get("message_id"),
+            }
+        else:
+            return {
+                "success": False,
+                "channel_used": "telegram",
+                "error": result.get("error", "Unknown error"),
+            }
 
     def _send_email_notification(self, boss_contact: Dict[str, str], message: str, final_outcome: Dict[str, Any]) -> Dict[str, Any]:
         """Send email notification to boss."""
@@ -232,15 +280,33 @@ This is an automated notification from your AI Assistant.
             }
 
     def _send_sms(self, boss_contact: Dict[str, str], message: str) -> Dict[str, Any]:
-        """Send SMS notification (Phase 1 - placeholder)."""
-        # TODO: Implement Twilio SMS
-        logger.info(f"Would send SMS to {boss_contact.get('phone')}: {message}")
-        return {
-            "success": True,
-            "channel_used": "sms",
-            "notification_sent": True,
-            "message": "SMS notification sent (placeholder)",
-        }
+        """Send SMS notification via Twilio."""
+        from services.notifications import SMSService
+        
+        phone_number = boss_contact.get('phone')
+        if not phone_number:
+            logger.warning("Boss phone number not configured")
+            return {
+                "success": False,
+                "error": "Phone number not configured",
+            }
+        
+        service = SMSService()
+        result = service.send_message(phone_number, message)
+        
+        if result.get("success"):
+            return {
+                "success": True,
+                "channel_used": "sms",
+                "notification_sent": True,
+                "message_sid": result.get("message_sid"),
+            }
+        else:
+            return {
+                "success": False,
+                "channel_used": "sms",
+                "error": result.get("error", "Unknown error"),
+            }
 
     def _format_email_details(self, final_outcome: Dict[str, Any]) -> str:
         """Format detailed information for email."""
