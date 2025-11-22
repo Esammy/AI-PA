@@ -24,20 +24,26 @@ logger = logging.getLogger(__name__)
 class GoogleOAuthService:
     """Service for handling Google OAuth2 flows and API access."""
 
-    # OAuth2 Scopes
-    CALENDAR_SCOPES = [
+    # ✅ Phase 1: Combined OAuth Scopes (Calendar + Gmail)
+    # Request all scopes in one OAuth flow for better UX
+    ALL_SCOPES = [
+        # Calendar scopes
         'https://www.googleapis.com/auth/calendar',
         'https://www.googleapis.com/auth/calendar.events',
-        'https://www.googleapis.com/auth/userinfo.email',  # Needed to get user email
-        'https://www.googleapis.com/auth/userinfo.profile',  # Needed to get user info
-    ]
-    
-    EMAIL_SCOPES = [
+        
+        # Gmail scopes
         'https://www.googleapis.com/auth/gmail.send',
         'https://www.googleapis.com/auth/gmail.readonly',
+        
+        # User info scopes (needed for both services)
         'https://www.googleapis.com/auth/userinfo.email',
         'https://www.googleapis.com/auth/userinfo.profile',
     ]
+    
+    # Keep old scopes for backward compatibility (reference only)
+    # These are now aliases to ALL_SCOPES
+    CALENDAR_SCOPES = ALL_SCOPES
+    EMAIL_SCOPES = ALL_SCOPES
 
     def __init__(self):
         """Initialize Google OAuth service."""
@@ -65,19 +71,23 @@ class GoogleOAuthService:
         """
         Generate Google OAuth authorization URL.
         
+        ✅ Phase 1: Now requests ALL scopes (Calendar + Gmail) regardless of service_type.
+        This allows users to authorize once and get both services.
+        
         Args:
-            service_type: 'google_calendar' or 'google_email'
+            service_type: 'google_calendar' or 'google_email' (for routing/logging only)
             state: Optional state parameter for OAuth flow
         
         Returns:
             Authorization URL
         """
-        if service_type == ServiceConnection.SERVICE_GOOGLE_CALENDAR:
-            scopes = self.CALENDAR_SCOPES
-        elif service_type == ServiceConnection.SERVICE_GOOGLE_EMAIL:
-            scopes = self.EMAIL_SCOPES
-        else:
-            raise ValueError(f"Unsupported service type: {service_type}")
+        # Always use ALL_SCOPES to get both Calendar and Gmail access
+        scopes = self.ALL_SCOPES
+        
+        logger.info(
+            f"Generating OAuth URL for {service_type} with combined scopes "
+            f"(Calendar + Gmail): {len(scopes)} scopes"
+        )
 
         flow = Flow.from_client_config(
             {
@@ -106,19 +116,23 @@ class GoogleOAuthService:
         """
         Exchange authorization code for access and refresh tokens.
         
+        ✅ Phase 1: Now handles combined scopes (Calendar + Gmail).
+        Always requests ALL_SCOPES regardless of service_type.
+        
         Args:
             code: Authorization code from OAuth callback
-            service_type: 'google_calendar' or 'google_email'
+            service_type: 'google_calendar' or 'google_email' (for logging only)
         
         Returns:
             Dictionary with tokens and user info
         """
-        if service_type == ServiceConnection.SERVICE_GOOGLE_CALENDAR:
-            scopes = self.CALENDAR_SCOPES
-        elif service_type == ServiceConnection.SERVICE_GOOGLE_EMAIL:
-            scopes = self.EMAIL_SCOPES
-        else:
-            raise ValueError(f"Unsupported service type: {service_type}")
+        # Always use ALL_SCOPES to get both Calendar and Gmail access
+        scopes = self.ALL_SCOPES
+        
+        logger.info(
+            f"Exchanging OAuth code for {service_type} with combined scopes "
+            f"(Calendar + Gmail): {len(scopes)} scopes"
+        )
 
         flow = Flow.from_client_config(
             {
@@ -320,7 +334,7 @@ class GoogleOAuthService:
             token_uri='https://oauth2.googleapis.com/token',
             client_id=self.client_id,
             client_secret=self.client_secret,
-            scopes=self.CALENDAR_SCOPES,
+            scopes=self.ALL_SCOPES,  # Use combined scopes
         )
 
         return build('calendar', 'v3', credentials=credentials)
@@ -355,4 +369,42 @@ class GoogleOAuthService:
         except Exception as e:
             logger.error(f"Failed to get calendar ID: {e}")
             return 'primary'
+
+    def get_gmail_service(self, service_connection: ServiceConnection):
+        """
+        ✅ Phase 1: Get Gmail API service client.
+        
+        Args:
+            service_connection: ServiceConnection instance (google_email type)
+        
+        Returns:
+            Gmail API service
+        
+        Raises:
+            Exception: If token refresh fails or service unavailable
+        """
+        # Check and refresh token if needed
+        if service_connection.needs_refresh:
+            if not self.refresh_access_token(service_connection):
+                raise Exception("Failed to refresh access token for Gmail service")
+
+        # Reload from DB to get updated token
+        service_connection.refresh_from_db()
+
+        credentials = Credentials(
+            token=service_connection.access_token,
+            refresh_token=service_connection.refresh_token,
+            token_uri='https://oauth2.googleapis.com/token',
+            client_id=self.client_id,
+            client_secret=self.client_secret,
+            scopes=self.ALL_SCOPES,  # Use combined scopes
+        )
+
+        try:
+            gmail_service = build('gmail', 'v1', credentials=credentials)
+            logger.info(f"✅ Gmail service initialized for {service_connection.service_account_id}")
+            return gmail_service
+        except Exception as e:
+            logger.error(f"Failed to build Gmail service: {e}", exc_info=True)
+            raise Exception(f"Failed to initialize Gmail API service: {str(e)}") from e
 

@@ -311,13 +311,14 @@ def google_calendar_callback(request):
                 status=status.HTTP_503_SERVICE_UNAVAILABLE,
             )
         
+        # ✅ Phase 1: Exchange code for tokens (now includes both Calendar + Gmail scopes)
         token_data = oauth_service.exchange_code_for_tokens(
             code=code,
             service_type=ServiceConnection.SERVICE_GOOGLE_CALENDAR,
         )
 
-        # Get or create service connection
-        service_connection, created = ServiceConnection.objects.get_or_create(
+        # ✅ Phase 1: Create/Update Calendar connection
+        calendar_conn, calendar_created = ServiceConnection.objects.update_or_create(
             tenant=tenant,
             service_type=ServiceConnection.SERVICE_GOOGLE_CALENDAR,
             provider=ServiceConnection.PROVIDER_GOOGLE,
@@ -327,36 +328,51 @@ def google_calendar_callback(request):
                 'expires_at': _ensure_timezone_aware(token_data.get('expires_at')),
                 'service_account_id': token_data['service_account_id'],
                 'is_active': True,
+                'connected_at': timezone.now(),
+            },
+        )
+        
+        # ✅ Phase 1: Also create/update Email connection (same tokens!)
+        email_conn, email_created = ServiceConnection.objects.update_or_create(
+            tenant=tenant,
+            service_type=ServiceConnection.SERVICE_GOOGLE_EMAIL,
+            provider=ServiceConnection.PROVIDER_GOOGLE,
+            defaults={
+                'access_token': token_data['access_token'],
+                'refresh_token': token_data['refresh_token'],
+                'expires_at': _ensure_timezone_aware(token_data.get('expires_at')),
+                'service_account_id': token_data['service_account_id'],
+                'is_active': True,
+                'connected_at': timezone.now(),
             },
         )
 
-        if not created:
-            # Update existing connection
-            service_connection.access_token = token_data['access_token']
-            service_connection.refresh_token = token_data['refresh_token']
-            service_connection.expires_at = _ensure_timezone_aware(token_data.get('expires_at'))
-            service_connection.service_account_id = token_data['service_account_id']
-            service_connection.is_active = True
-            service_connection.save()
+        logger.info(
+            f"✅ OAuth callback successful for tenant {tenant.id}: "
+            f"Calendar {'created' if calendar_created else 'updated'}, "
+            f"Email {'created' if email_created else 'updated'}"
+        )
 
-        # Get calendar ID
+        # Get calendar ID for calendar connection
         try:
-            calendar_id = oauth_service.get_calendar_id(service_connection)
-            service_connection.calendar_id = calendar_id
-            service_connection.save(update_fields=['calendar_id'])
+            calendar_id = oauth_service.get_calendar_id(calendar_conn)
+            calendar_conn.calendar_id = calendar_id
+            calendar_conn.save(update_fields=['calendar_id'])
         except Exception as e:
             logger.warning(f"Failed to get calendar ID: {e}")
 
         # If redirect_url provided, redirect there
         if redirect_url:
-            return redirect(f"{redirect_url}?success=true&service=google_calendar")
+            return redirect(f"{redirect_url}?success=true&service=google_calendar&email_connected=true")
         
         return Response(
             {
                 'success': True,
-                'message': 'Google Calendar connected successfully',
-                'service_connection_id': str(service_connection.id),
-                'account_email': service_connection.service_account_id,
+                'message': 'Google Calendar and Gmail connected successfully',
+                'calendar_connection_id': str(calendar_conn.id),
+                'email_connection_id': str(email_conn.id),
+                'account_email': calendar_conn.service_account_id,
+                'services_connected': ['calendar', 'email'],
             },
             status=status.HTTP_200_OK,
         )

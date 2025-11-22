@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import logging
 import time
+import uuid
 from datetime import datetime, timedelta, timezone as dt_timezone
 from typing import Any, Dict
 import pytz
@@ -618,10 +619,15 @@ class CalendarAgent(BaseAgent):
 
                 # CRITICAL: Create Google Calendar event FIRST
                 # This prevents orphaned database records if Google Calendar creation fails
+                google_event_data = None
                 google_event_id = None
+                meet_link = None
+                html_link = None
+                
                 if self.oauth_service:
                     try:
-                        google_event_id = self._create_google_calendar_event_direct(
+                        # ✅ Phase 2: Now returns dict with event_id, meet_link, html_link
+                        google_event_data = self._create_google_calendar_event_direct(
                             locked_service_connection,
                             event_title,
                             event_description,
@@ -631,11 +637,16 @@ class CalendarAgent(BaseAgent):
                             tz_string,
                         )
                         
-                        if not google_event_id:
+                        if not google_event_data or not google_event_data.get('event_id'):
                             return {
                                 "success": False,
                                 "error": "Failed to create event in Google Calendar. Please try again.",
                             }
+                        
+                        # ✅ Phase 2: Extract event_id, meet_link, and html_link
+                        google_event_id = google_event_data['event_id']
+                        meet_link = google_event_data.get('meet_link')
+                        html_link = google_event_data.get('html_link')
                             
                     except Exception as e:
                         logger.error(f"Failed to create Google Calendar event: {e}", exc_info=True)
@@ -666,6 +677,9 @@ class CalendarAgent(BaseAgent):
                         metadata={
                             "contact_name": contact_name,
                             "contact_id": str(contact.id) if contact else None,
+                            # ✅ Phase 2: Store Meet link and calendar link
+                            "meet_link": meet_link,
+                            "calendar_link": html_link,
                         },
                     )
                 except Exception as e:
@@ -704,11 +718,14 @@ class CalendarAgent(BaseAgent):
                             "contact_name": contact_name,
                             "contact_email": contact_email,
                             "purpose": meeting_purpose,
+                            # ✅ Phase 2: Include Meet link and calendar link in logs
+                            "meet_link": meet_link,
+                            "calendar_link": html_link,
                         },
                     },
                 )
 
-                # Return success response
+                # ✅ Phase 2: Return success response with Meet link and calendar link
                 return {
                     "success": True,
                     "meeting_details": {
@@ -722,6 +739,9 @@ class CalendarAgent(BaseAgent):
                         "contact_name": contact_name,
                         "contact_email": contact_email,
                         "purpose": meeting_purpose,
+                        # ✅ Phase 2: Include Meet link and calendar link
+                        "meet_link": meet_link,
+                        "calendar_link": html_link,
                     },
                 }
 
@@ -1086,9 +1106,9 @@ class CalendarAgent(BaseAgent):
         end_time: datetime,
         attendee_email: str | None,
         tz_str: str | None = None,
-    ) -> str | None:
+    ) -> Dict[str, Any] | None:
         """
-        Create Google Calendar event directly without requiring CalendarEvent object.
+        ✅ Phase 2: Create Google Calendar event with Google Meet conference link.
         
         This method is used when we need to create the Google Calendar event BEFORE
         creating the database record, to prevent orphaned database records.
@@ -1103,7 +1123,7 @@ class CalendarAgent(BaseAgent):
             tz_str: Optional timezone string (IANA), defaults to user's timezone
         
         Returns:
-            Google Calendar event ID or None if failed
+            Dict with event_id, meet_link, and html_link, or None if failed
         """
         try:
             calendar_service = self.oauth_service.get_calendar_service(service_connection)
@@ -1135,7 +1155,7 @@ class CalendarAgent(BaseAgent):
             start_rfc3339 = self._to_rfc3339(start_time_local)
             end_rfc3339 = self._to_rfc3339(end_time_local)
             
-            # Format event for Google Calendar API
+            # ✅ Phase 2: Format event for Google Calendar API with Google Meet conference
             event = {
                 'summary': title,
                 'description': description or '',
@@ -1147,18 +1167,29 @@ class CalendarAgent(BaseAgent):
                     'dateTime': end_rfc3339,
                     'timeZone': tz_str,
                 },
+                # ✅ Phase 2: Request Google Meet conference
+                'conferenceData': {
+                    'createRequest': {
+                        'requestId': f"meet-{uuid.uuid4()}",  # Unique request ID
+                        'conferenceSolutionKey': {
+                            'type': 'hangoutsMeet'  # Google Meet
+                        },
+                    }
+                },
             }
 
             # Add attendees if email provided
             if attendee_email:
                 event['attendees'] = [{'email': attendee_email}]
 
-            logger.info(f"Creating Google Calendar event: {event['summary']} at {start_rfc3339}")
+            logger.info(f"Creating Google Calendar event with Meet link: {event['summary']} at {start_rfc3339}")
             
-            # Create event
+            # ✅ Phase 2: Create event with conferenceDataVersion=1 and sendUpdates='all'
             created_event = calendar_service.events().insert(
                 calendarId=calendar_id,
                 body=event,
+                conferenceDataVersion=1,  # Required to create Meet link
+                sendUpdates='all',  # Send calendar invites to attendees
             ).execute()
 
             event_id = created_event.get('id')
@@ -1166,8 +1197,30 @@ class CalendarAgent(BaseAgent):
                 logger.error(f"Google Calendar API returned event without ID: {created_event}")
                 raise ValueError("Google Calendar API did not return an event ID")
             
-            logger.info(f"Successfully created Google Calendar event with ID: {event_id}")
-            return event_id
+            # ✅ Phase 2: Extract Google Meet link
+            meet_link = None
+            conference_data = created_event.get('conferenceData', {})
+            if conference_data:
+                entry_points = conference_data.get('entryPoints', [])
+                for entry in entry_points:
+                    if entry.get('entryPointType') == 'video':
+                        meet_link = entry.get('uri')
+                        break
+            
+            # Get HTML link to view event in Google Calendar
+            html_link = created_event.get('htmlLink')
+            
+            logger.info(
+                f"✅ Created Google Calendar event: {event_id}, "
+                f"Meet link: {meet_link or 'Not generated'}"
+            )
+            
+            # ✅ Phase 2: Return dict with event_id, meet_link, and html_link
+            return {
+                'event_id': event_id,
+                'meet_link': meet_link,
+                'html_link': html_link,
+            }
 
         except Exception as e:
             error_msg = f"Failed to create Google Calendar event: {str(e)}"
@@ -1183,15 +1236,15 @@ class CalendarAgent(BaseAgent):
         """
         Create event in Google Calendar.
         
+        ✅ Phase 2: Updated to handle new return format from _create_google_calendar_event_direct.
+        
         Returns:
             Google Calendar event ID or None if failed
         """
         try:
-            calendar_service = self.oauth_service.get_calendar_service(service_connection)
-            calendar_id = self._resolve_calendar_id(service_connection)
-
-            # Use the direct method for consistency
-            return self._create_google_calendar_event_direct(
+            # ✅ Phase 2: Use the direct method for consistency
+            # Now returns dict with event_id, meet_link, html_link
+            result = self._create_google_calendar_event_direct(
                 service_connection=service_connection,
                 title=calendar_event.title,
                 description=calendar_event.description or '',
@@ -1200,6 +1253,11 @@ class CalendarAgent(BaseAgent):
                 attendee_email=attendee_email,
                 tz_str=calendar_event.timezone,
             )
+            
+            # Return event_id for backward compatibility (this method signature expects str | None)
+            if result and isinstance(result, dict):
+                return result.get('event_id')
+            return result
 
         except Exception as e:
             error_msg = f"Failed to create Google Calendar event: {str(e)}"
