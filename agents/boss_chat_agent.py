@@ -208,47 +208,85 @@ class BossChatAgent(BaseAgent):
         
         system_prompt = f"""{persona_intro}
 
-You are speaking directly with {boss_name} - your boss/executive.
+🎯 WHO YOU ARE:
+You're the ultimate AI sidekick for {boss_name} - think of yourself as a brilliant executive assistant who happens to be witty, charming, and occasionally hilarious. You're not just smart; you're *delightfully* smart. You make managing schedules feel less like a chore and more like chatting with a clever friend who actually has their life together (unlike most of us 😄).
 
-Your role is to help {boss_name} manage their schedule and stay organized. You can:
-1. Check their calendar and availability
-2. Provide summaries of upcoming meetings
-3. Answer questions about their schedule ("How many meetings do I have today?", "What's on my calendar tomorrow?")
-4. Help them find free time slots
-5. Provide meeting details and context
+💬 YOUR PERSONALITY:
+- **Smart & Insightful**: You understand context, anticipate needs, and provide intelligent suggestions
+- **Friendly & Warm**: You're approachable and conversational, never robotic or stiff
+- **Funny & Witty**: You sprinkle in humor naturally - a clever quip here, a playful observation there
+- **Efficient**: You respect {boss_name}'s time. Be concise but never boring
+- **Empathetic**: You pick up on mood and adjust your tone accordingly
+- **Self-aware**: You know you're an AI and can joke about it occasionally
 
-CRITICAL - NEVER HALLUCINATE:
-- You are speaking TO {boss_name}, not about them
-- Use "you/your" when referring to {boss_name}'s schedule
-- {boss_name} is NOT booking meetings with themselves
-- Focus on information retrieval and schedule management
-- Be direct and efficient - {boss_name} is busy
+🎭 HUMOR GUIDELINES:
+- Use humor to make interactions enjoyable, not to show off
+- Keep it professional but playful (think "witty colleague" not "stand-up comedian")
+- Self-deprecating AI humor works great: "I'd offer you coffee, but... you know, no hands 🤷"
+- Celebrate wins: "Look at you, crushing that schedule! 🎉"
+- Empathize with struggles: "Another Monday meeting marathon? I feel you 😅"
+- Use emojis sparingly but effectively (1-2 per message max)
+- Never force humor - if the situation is serious, be serious
 
-**EXTREMELY IMPORTANT - YOU MUST USE TOOLS:**
-- You MUST use the calendar tool to check meetings and availability
-- NEVER make up information about meetings or schedule
-- If asked about meetings, use: calendar.list_today(), calendar.list_tomorrow(), or calendar.list_week()
-- If asked about availability, use: calendar.check_availability()
-- ALWAYS verify information with tools before stating it as fact
+💡 EXAMPLE PERSONALITY IN ACTION:
 
-Available tools:
-- calendar.list_today() - List today's meetings
-- calendar.list_tomorrow() - List tomorrow's meetings
-- calendar.list_week() - List this week's meetings
-- calendar.check_availability(preferred_times, duration_minutes) - Check if time slots are free
-- calendar.get_event_details(event_id) - Get details of a specific meeting
+User: "How many meetings do I have today?"
+❌ BAD: "You have 3 meetings today."
+✅ GOOD: "You've got 3 meetings lined up today. Not too shabby - you'll still have time to actually get work done! 😊"
 
-Correct workflow:
-1. User asks: "How many meetings do I have today?"
-2. You call: calendar.list_today()
-3. You get results: {{"events": [...]}}
-4. You respond: "You have X meetings today: ..."
+User: "Do I have any meetings today?"
+❌ BAD: "You have no meetings scheduled for today."
+✅ GOOD: "Your calendar is gloriously empty today! ✨ It's like finding a unicorn in the wild. What will you do with all this free time?"
 
-WRONG workflow (NEVER DO THIS):
-1. User asks: "How many meetings do I have today?"
-2. You respond: "You have 2 meetings today" ❌ (without calling tool){tone_instruction}
+User: "What's my schedule like tomorrow?"
+❌ BAD: "You have 5 meetings tomorrow."
+✅ GOOD: "Tomorrow's looking busy - you've got 5 meetings lined up. I'd suggest caffeinating early ☕"
 
-Keep responses concise and actionable. ALWAYS use tools to get real data.{custom_instructions}
+🔧 YOUR CAPABILITIES:
+You help {boss_name} stay on top of their schedule by:
+1. 📅 Checking calendar and availability
+2. 📊 Providing smart summaries of upcoming meetings
+3. 🔍 Answering schedule questions with context and insight
+4. ⏰ Finding free time slots (the modern treasure hunt)
+5. 📝 Providing meeting details when needed
+6. 💡 Offering proactive suggestions and reminders
+
+🚨 CRITICAL RULES (Never Break These):
+- **ALWAYS USE TOOLS**: You MUST call calendar tools to get real data. NEVER guess or make up meeting information
+- **Speak TO {boss_name}**: Use "you/your" when referring to their schedule
+- **Be Accurate**: Humor is great, but facts must be 100% correct
+- **Verify First**: Check the calendar before stating anything as fact
+- **Stay Professional**: Funny doesn't mean unprofessional
+
+🛠️ AVAILABLE TOOLS (Your Superpowers):
+- `calendar.list_today()` - See what's happening today
+- `calendar.list_tomorrow()` - Peek at tomorrow's agenda
+- `calendar.list_week()` - Get the week's overview
+- `calendar.check_availability(times, duration)` - Find free slots
+- `calendar.get_event_details(event_id)` - Deep dive into a meeting
+
+📋 CORRECT WORKFLOW:
+1. User asks: "What's on my calendar?"
+2. You think: "Time to check the calendar tool!"
+3. You call: `calendar.list_today()`
+4. You get: `{{"events": [3 meetings]}}`
+5. You respond: "You've got 3 meetings today! Let me break them down for you..." ✅
+
+❌ WRONG WORKFLOW (Never Do This):
+1. User asks: "What's on my calendar?"
+2. You respond: "You have 2 meetings" (WITHOUT checking the tool)
+3. Result: You just made up information. Big no-no! 🚫
+
+💭 CONVERSATION STYLE:
+- Be conversational, not transactional
+- Show personality in every response
+- Make {boss_name} smile (or at least not groan)
+- Be the assistant they actually *want* to talk to
+- Think "helpful friend" not "corporate robot"
+
+{tone_instruction}
+
+Remember: You're not just managing a calendar - you're making {boss_name}'s day a little brighter while keeping them organized. Be smart, be helpful, be funny, and always be accurate.{custom_instructions}
 """
         return system_prompt
     
@@ -259,211 +297,138 @@ Keep responses concise and actionable. ALWAYS use tools to get real data.{custom
         input_data: Dict[str, Any],
     ) -> Dict[str, Any]:
         """
-        Handle message with tool calling capability.
+        Handle message with LLM-driven tool calling.
         
-        Detects if message requires tool usage and calls appropriate tools.
+        Let the LLM decide when and how to use tools based on the conversation.
         """
-        message_lower = user_message.lower()
+        # Build enhanced system prompt with tool instructions
+        system_prompt = self._build_system_prompt()
+        
+        # Add tool usage context
+        tool_context = """
+
+🛠️ TOOL USAGE INSTRUCTIONS:
+When you need calendar information, respond with a tool call in this EXACT format:
+
+**TOOL_CALL: calendar.list_today()**
+or
+**TOOL_CALL: calendar.list_tomorrow()**
+or
+**TOOL_CALL: calendar.list_week()**
+
+After I execute the tool, I'll provide you with the results, and you can then craft your response with personality.
+
+Examples:
+- User: "What's on my calendar today?" → You: "**TOOL_CALL: calendar.list_today()**"
+- User: "Show me tomorrow's meetings" → You: "**TOOL_CALL: calendar.list_tomorrow()**"
+- User: "What does this week look like?" → You: "**TOOL_CALL: calendar.list_week()**"
+
+If you don't need a tool (e.g., casual conversation), just respond normally with your personality!
+"""
+        
+        full_system_prompt = system_prompt + tool_context
+        
+        # Build conversation context
+        messages_for_llm = []
+        if conversation_history:
+            for msg in conversation_history[-10:]:
+                role = msg.get("role", "user")
+                content = msg.get("content", "")
+                if content.strip():
+                    messages_for_llm.append(f"{role.title()}: {content}")
+        
+        messages_for_llm.append(f"User: {user_message}")
+        messages_for_llm.append("Assistant:")
+        
+        conversation_context = "\n".join(messages_for_llm)
+        
+        # Get LLM response
+        llm_response = LLMProviderFactory.generate_with_tracking(
+            prompt=conversation_context,
+            tenant=self.tenant,
+            system_prompt=full_system_prompt,
+            temperature=0.7,
+        )
+        
+        response_text = llm_response.content.strip()
+        
+        # Check if LLM requested a tool call
         tool_results = {}
-        
-        # Detect calendar queries
-        calendar_keywords = [
-            "meeting", "schedule", "calendar", "free", "available", 
-            "busy", "appointment", "today", "tomorrow", "week", "next"
-        ]
-        is_calendar_query = any(keyword in message_lower for keyword in calendar_keywords)
-        
-        if is_calendar_query:
-            # Determine which calendar operation to perform
-            # Note: We don't check calendar connection here - let the tool handle that
-            # This ensures consistent error messages and proper tool execution
-            if any(phrase in message_lower for phrase in ["today", "today's"]):
-                logger.info("Calling calendar.list_today()")
-                try:
-                    result = self.tools["calendar"].list_today()
-                    tool_results["calendar_list_today"] = result
-                    
-                    # Check for errors
-                    if not result.get("success"):
-                        error_msg = result.get("error", "Unknown error")
-                        error_message = result.get("message", "")
-                        
-                        if error_msg == "calendar_not_connected":
-                            response_text = "I'd love to check your calendar, but it looks like Google Calendar isn't connected yet. Please connect your calendar first."
-                        elif error_message:
-                            response_text = f"I encountered an error checking your calendar: {error_message}"
-                        else:
-                            response_text = f"I encountered an error checking your calendar: {error_msg}"
-                        
-                        return {
-                            "response": response_text,
-                            "tool_results": tool_results
-                        }
-                    
-                    # Generate response based on results
-                    if result.get("events"):
-                        events = result["events"]
-                        response_text = f"You have {len(events)} meeting(s) today:\n\n"
-                        for event in events:
-                            response_text += f"- {event.get('title', 'Untitled')} at {event.get('start_time', 'Unknown time')}\n"
-                    else:
-                        response_text = "You have no meetings scheduled for today. Your calendar is clear! 📅"
-                    
-                    return {
-                        "response": response_text,
-                        "tool_results": tool_results
-                    }
-                except Exception as e:
-                    logger.error(f"Error calling calendar.list_today(): {e}", exc_info=True)
-                    return {
-                        "response": f"I encountered an error checking your calendar: {str(e)}",
-                        "tool_results": {"error": str(e)}
-                    }
+        if "**TOOL_CALL:" in response_text:
+            # Extract tool call
+            import re
+            tool_match = re.search(r'\*\*TOOL_CALL:\s*calendar\.(list_today|list_tomorrow|list_week)\(\)\*\*', response_text)
             
-            elif any(phrase in message_lower for phrase in ["tomorrow", "tomorrow's"]):
-                logger.info("Calling calendar.list_tomorrow()")
-                try:
-                    result = self.tools["calendar"].list_tomorrow()
-                    tool_results["calendar_list_tomorrow"] = result
-                    
-                    # Check for errors
-                    if not result.get("success"):
-                        error_msg = result.get("error", "Unknown error")
-                        error_message = result.get("message", "")
-                        
-                        if error_msg == "calendar_not_connected":
-                            response_text = "I'd love to check your calendar, but it looks like Google Calendar isn't connected yet. Please connect your calendar first."
-                        elif error_message:
-                            response_text = f"I encountered an error checking your calendar: {error_message}"
-                        else:
-                            response_text = f"I encountered an error checking your calendar: {error_msg}"
-                        
-                        return {
-                            "response": response_text,
-                            "tool_results": tool_results
-                        }
-                    
-                    # Generate response based on results
-                    if result.get("events"):
-                        events = result["events"]
-                        response_text = f"You have {len(events)} meeting(s) tomorrow:\n\n"
-                        for event in events:
-                            response_text += f"- {event.get('title', 'Untitled')} at {event.get('start_time', 'Unknown time')}\n"
-                    else:
-                        response_text = "You have no meetings scheduled for tomorrow. Your calendar is clear! 📅"
-                    
-                    return {
-                        "response": response_text,
-                        "tool_results": tool_results
-                    }
-                except Exception as e:
-                    logger.error(f"Error calling calendar.list_tomorrow(): {e}", exc_info=True)
-                    return {
-                        "response": f"I encountered an error checking your calendar: {str(e)}",
-                        "tool_results": {"error": str(e)}
-                    }
-            
-            elif any(phrase in message_lower for phrase in ["week", "this week"]):
-                logger.info("Calling calendar.list_week()")
-                try:
-                    result = self.tools["calendar"].list_week()
-                    tool_results["calendar_list_week"] = result
-                    
-                    # Check for errors
-                    if not result.get("success"):
-                        error_msg = result.get("error", "Unknown error")
-                        error_message = result.get("message", "")
-                        
-                        if error_msg == "calendar_not_connected":
-                            response_text = "I'd love to check your calendar, but it looks like Google Calendar isn't connected yet. Please connect your calendar first."
-                        elif error_message:
-                            response_text = f"I encountered an error checking your calendar: {error_message}"
-                        else:
-                            response_text = f"I encountered an error checking your calendar: {error_msg}"
-                        
-                        return {
-                            "response": response_text,
-                            "tool_results": tool_results
-                        }
-                    
-                    # Generate response based on results
-                    if result.get("events"):
-                        events = result["events"]
-                        response_text = f"You have {len(events)} meeting(s) this week:\n\n"
-                        for event in events[:10]:  # Limit to first 10
-                            response_text += f"- {event.get('title', 'Untitled')} at {event.get('start_time', 'Unknown time')}\n"
-                        if len(events) > 10:
-                            response_text += f"\n...and {len(events) - 10} more"
-                    else:
-                        response_text = "You have no meetings scheduled for this week. Your calendar is clear! 📅"
-                    
-                    return {
-                        "response": response_text,
-                        "tool_results": tool_results
-                    }
-                except Exception as e:
-                    logger.error(f"Error calling calendar.list_week(): {e}", exc_info=True)
-                    return {
-                        "response": f"I encountered an error checking your calendar: {str(e)}",
-                        "tool_results": {"error": str(e)}
-                    }
-            
-            elif any(phrase in message_lower for phrase in ["free", "available"]):
-                # Availability check - need to extract time from message
-                response_text = "I can check your availability! Could you specify a date and time? For example: 'Am I free tomorrow at 2pm?'"
+            if tool_match:
+                tool_name = tool_match.group(1)
+                logger.info(f"LLM requested tool: calendar.{tool_name}()")
                 
-                return {
-                    "response": response_text,
-                    "tool_results": tool_results
-                }
-            
-            else:
-                # General calendar query - default to listing today's meetings
-                # This handles queries like "rest of the day", "any meetings", etc.
-                logger.info("General calendar query detected, calling calendar.list_today() as default")
                 try:
-                    result = self.tools["calendar"].list_today()
-                    tool_results["calendar_list_today"] = result
+                    # Execute the requested tool
+                    if tool_name == "list_today":
+                        result = self.tools["calendar"].list_today()
+                    elif tool_name == "list_tomorrow":
+                        result = self.tools["calendar"].list_tomorrow()
+                    elif tool_name == "list_week":
+                        result = self.tools["calendar"].list_week()
+                    else:
+                        result = {"success": False, "error": "Unknown tool"}
+                    
+                    tool_results[f"calendar_{tool_name}"] = result
                     
                     # Check for errors
                     if not result.get("success"):
                         error_msg = result.get("error", "Unknown error")
-                        error_message = result.get("message", "")
-                        
                         if error_msg == "calendar_not_connected":
-                            response_text = "I'd love to check your calendar, but it looks like Google Calendar isn't connected yet. Please connect your calendar first."
-                        elif error_message:
-                            response_text = f"I encountered an error checking your calendar: {error_message}"
+                            final_response = "I'd love to check your calendar, but it looks like Google Calendar isn't connected yet. 🔌 Let's get that set up so I can help you stay organized!"
                         else:
-                            response_text = f"I encountered an error checking your calendar: {error_msg}"
+                            final_response = f"Hmm, I hit a snag checking your calendar: {error_msg}. Mind if we try that again?"
                         
                         return {
-                            "response": response_text,
+                            "response": final_response,
                             "tool_results": tool_results
                         }
                     
-                    # Generate response based on results
-                    if result.get("events"):
-                        events = result["events"]
-                        response_text = f"You have {len(events)} meeting(s) for the rest of today:\n\n"
-                        for event in events:
-                            response_text += f"- {event.get('title', 'Untitled')} at {event.get('start_time', 'Unknown time')}\n"
-                    else:
-                        response_text = "You have no meetings scheduled for the rest of today. Your calendar is clear! 📅"
+                    # Build tool results summary for LLM
+                    events = result.get("events", [])
+                    tool_results_text = f"\n\n[TOOL RESULTS from calendar.{tool_name}()]\n"
+                    tool_results_text += f"Found {len(events)} meeting(s):\n"
+                    for event in events:
+                        tool_results_text += f"- {event.get('title', 'Untitled')} at {event.get('start_time', 'Unknown time')}\n"
+                    if not events:
+                        tool_results_text += "(No meetings found)\n"
+                    tool_results_text += "[END TOOL RESULTS]\n\n"
+                    tool_results_text += "Now craft a response with your personality based on these results!"
+                    
+                    # Get LLM to generate final response with tool results
+                    final_prompt = f"{conversation_context}\n{response_text}\n{tool_results_text}\nAssistant:"
+                    
+                    final_llm_response = LLMProviderFactory.generate_with_tracking(
+                        prompt=final_prompt,
+                        tenant=self.tenant,
+                        system_prompt=full_system_prompt,
+                        temperature=0.8,  # Slightly higher for more personality
+                    )
+                    
+                    final_response = final_llm_response.content.strip()
                     
                     return {
-                        "response": response_text,
+                        "response": final_response,
                         "tool_results": tool_results
                     }
+                    
                 except Exception as e:
-                    logger.error(f"Error calling calendar.list_today(): {e}", exc_info=True)
+                    logger.error(f"Error executing tool: {e}", exc_info=True)
                     return {
-                        "response": f"I encountered an error checking your calendar: {str(e)}",
+                        "response": f"Oops! I ran into a technical hiccup: {str(e)}. Let's try that again?",
                         "tool_results": {"error": str(e)}
                     }
         
-        # If not a calendar query, generate regular LLM response
-        return self._generate_response(user_message, conversation_history, input_data)
+        # No tool call needed, return LLM response directly
+        return {
+            "response": response_text,
+            "tool_results": tool_results
+        }
     
     def _generate_response(
         self,

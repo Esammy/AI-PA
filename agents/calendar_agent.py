@@ -160,17 +160,18 @@ class CalendarAgent(BaseAgent):
             hour = None
             minute = 0
             
-            # Try to parse hour (e.g., "2pm", "14:00", "2 pm", "10 AM")
+            # Try to parse hour (e.g., "2pm", "14:00", "2 pm", "10 AM", "4pm tomorrow")
             import re
             # Match patterns like "2pm", "2 pm", "14:00", "14:00:00", "10 AM", "10:00 AM"
             # Order matters - check AM/PM patterns first, then 24-hour format
+            # IMPORTANT: Patterns must match even when "tomorrow" or other words are present
             time_patterns = [
-                # PM patterns (e.g., "2pm", "2 pm", "2:00 PM")
-                (r'(\d{1,2})\s*pm', lambda m: (int(m.group(1)) + 12) if int(m.group(1)) < 12 else int(m.group(1))),
+                # PM patterns with optional colon and minutes (e.g., "2pm", "2 pm", "2:00 PM", "4pm tomorrow")
                 (r'(\d{1,2}):(\d{2})\s*pm', lambda m: (int(m.group(1)) + 12 if int(m.group(1)) < 12 else int(m.group(1)), int(m.group(2)))),
-                # AM patterns (e.g., "10am", "10 am", "10:00 AM")
-                (r'(\d{1,2})\s*am', lambda m: int(m.group(1)) % 12),  # 12am = 0, 1am = 1, ..., 11am = 11
+                (r'(\d{1,2})\s*pm', lambda m: (int(m.group(1)) + 12) if int(m.group(1)) < 12 else int(m.group(1))),
+                # AM patterns with optional colon and minutes (e.g., "10am", "10 am", "10:00 AM")
                 (r'(\d{1,2}):(\d{2})\s*am', lambda m: (int(m.group(1)) % 12, int(m.group(2)))),
+                (r'(\d{1,2})\s*am', lambda m: int(m.group(1)) % 12),  # 12am = 0, 1am = 1, ..., 11am = 11
                 # 24-hour format (e.g., "14:00")
                 (r'(\d{1,2}):(\d{2})', lambda m: (int(m.group(1)), int(m.group(2)))),
             ]
@@ -183,8 +184,17 @@ class CalendarAgent(BaseAgent):
                         hour, minute = result
                     else:
                         hour = result
-                    logger.debug(f"Parsed time '{time_str}' as hour={hour}, minute={minute}")
+                    logger.info(f"✅ Parsed time '{time_str}' -> hour={hour}, minute={minute}, target_date={target_date.strftime('%Y-%m-%d')}")
                     break
+            
+            # Log if no pattern matched
+            if hour is None:
+                logger.warning(f"⚠️ No regex pattern matched for time string: '{time_str}'")
+            
+            # Validate parsed hour
+            if hour is not None and (hour < 0 or hour > 23):
+                logger.error(f"❌ Invalid hour parsed: {hour} from time string '{time_str}'. Resetting to None.")
+                hour = None
             
             # If hour was found and "tomorrow" was NOT explicitly mentioned, check if we need to adjust the date
             if hour is not None and not is_tomorrow_explicit:
@@ -201,16 +211,21 @@ class CalendarAgent(BaseAgent):
             if hour is None:
                 from dateutil import parser
                 try:
+                    logger.info(f"Trying dateutil parser for '{time_str}' with default={target_date.strftime('%Y-%m-%d %H:%M')}")
                     parsed = parser.parse(time_str, default=target_date)
                     if timezone.is_naive(parsed):
                         # Use DST-aware localization
                         parsed = self._handle_dst_transition(parsed.replace(tzinfo=None), user_tz)
                     else:
                         parsed = parsed.astimezone(user_tz)
+                    logger.info(f"✅ dateutil parsed '{time_str}' -> {parsed.strftime('%Y-%m-%d %H:%M %Z')}")
                     return parsed.astimezone(dt_timezone.utc)
-                except:
+                except Exception as parse_error:
+                    logger.error(f"dateutil parser failed for '{time_str}': {parse_error}")
                     # Default to 2pm if can't parse
                     hour = 14
+                    minute = 0
+                    logger.warning(f"⚠️ Defaulting to hour={hour} (2pm) for unparseable time string: '{time_str}'")
             
             # Create datetime in user's timezone
             # First, get a naive datetime by replacing the time components
@@ -219,8 +234,14 @@ class CalendarAgent(BaseAgent):
             # Use DST-aware localization
             target_datetime = self._handle_dst_transition(naive_target, user_tz)
             
+            # Log the final datetime before UTC conversion
+            logger.info(f"✅ Created datetime in user timezone: {target_datetime.strftime('%Y-%m-%d %H:%M %Z')} (hour={hour}, minute={minute})")
+            
             # Convert to UTC for storage
-            return target_datetime.astimezone(dt_timezone.utc)
+            utc_datetime = target_datetime.astimezone(dt_timezone.utc)
+            logger.info(f"✅ Converted to UTC: {utc_datetime.strftime('%Y-%m-%d %H:%M %Z')}")
+            
+            return utc_datetime
             
         except Exception as e:
             logger.error(f"Failed to parse time '{time_str}': {e}", exc_info=True)
@@ -546,27 +567,47 @@ class CalendarAgent(BaseAgent):
 
                 if not meeting_time:
                     conflict_event = getattr(self, "_last_conflict_event", None)
-                    error_message = "Could not find available time slot. Please try a different time or contact support."
-                    calendar_blocked = False
+                    user_tz = self._get_user_timezone()
+                    
+                    # ✅ FIX: Better error message when specific time is unavailable
                     if conflict_event:
-                        user_tz = self._get_user_timezone()
                         start_local = conflict_event["start"].astimezone(user_tz)
-                        end_local = conflict_event["end"].astimezone(user_tz)
-                        title = conflict_event.get("title") or "another event"
-                        duration_hours = conflict_event.get("duration_hours", 0)
-                        if duration_hours >= 12:
-                            calendar_blocked = True
+                        formatted_time = self._format_time_for_user(conflict_event["start"])
+                        title = conflict_event.get("title", "another event")
+                        
+                        # Check if this was a specific time request
+                        if preferred_times and len(preferred_times) == 1:
+                            # User requested specific time that's unavailable
                             error_message = (
-                                f"The calendar is blocked by '{title}' from "
-                                f"{start_local.strftime('%A, %b %d at %I:%M %p')} "
-                                f"to {end_local.strftime('%A, %b %d at %I:%M %p')}. "
-                                "Please choose a time outside this window."
+                                f"⚠️ The time you requested ({formatted_time}) is not available. "
+                                f"There's already a meeting scheduled at that time. "
+                                f"Please choose a different time."
                             )
+                        else:
+                            # Multiple preferred times or general booking
+                            error_message = (
+                                f"Could not find available time slot. "
+                                f"The requested time(s) conflict with existing meetings. "
+                                f"Please try a different time."
+                            )
+                    else:
+                        # No specific conflict info
+                        if preferred_times and len(preferred_times) == 1:
+                            formatted_time = self._format_time_for_user(
+                                self._parse_time_in_user_timezone(preferred_times[0]) or timezone.now()
+                            )
+                            error_message = (
+                                f"⚠️ The time you requested ({formatted_time}) is not available. "
+                                f"Please choose a different time."
+                            )
+                        else:
+                            error_message = "Could not find available time slot. Please try a different time or contact support."
+                    
                     return {
                         "success": False,
                         "error": error_message,
                         "suggest_alternatives": True,
-                        "calendar_blocked": calendar_blocked,
+                        "calendar_blocked": False,
                     }
                 
                 # Double-check availability WITHIN transaction
@@ -1003,6 +1044,9 @@ class CalendarAgent(BaseAgent):
         """
         Determine actual meeting time from preferred times, checking real calendar availability.
         
+        ✅ FIX: Respects user's preferred time - if they specify a specific time and it's unavailable,
+        we return None instead of finding a different slot.
+        
         Args:
             preferred_times: List of preferred time strings (e.g., ["tomorrow 2pm", "next week Monday"])
             duration_minutes: Meeting duration in minutes
@@ -1011,8 +1055,14 @@ class CalendarAgent(BaseAgent):
         Returns:
             Dict with "start" and "end" datetime or None if no available slot found
         """
+        # ✅ FIX: If user provides exactly one preferred time, we MUST respect it
+        # If it's not available, return None (don't find alternatives)
+        single_preferred_time = len(preferred_times) == 1
+        
         # Parse preferred times and check availability using timezone-aware parsing
         # Try each preferred time
+        unavailable_times = []  # Track which times were requested but unavailable
+        
         for time_pref in preferred_times:
             try:
                 # Parse time in user's timezone (returns UTC datetime)
@@ -1020,6 +1070,9 @@ class CalendarAgent(BaseAgent):
                 
                 if not start_time_utc:
                     logger.warning(f"Failed to parse preferred time '{time_pref}'")
+                    if single_preferred_time:
+                        # If only one time and we can't parse it, return None
+                        return None
                     continue
                 
                 end_time_utc = start_time_utc + timedelta(minutes=duration_minutes)
@@ -1027,14 +1080,33 @@ class CalendarAgent(BaseAgent):
                 # Check if this time slot is available
                 if service_connection:
                     if self._check_time_slot_available(service_connection, start_time_utc, end_time_utc):
+                        logger.info(f"✅ Found available slot for preferred time: {time_pref}")
                         return {
                             "start": start_time_utc,
                             "end": end_time_utc,
                         }
                     else:
-                        # Slot is busy, try next preferred time
+                        # Slot is busy
                         formatted_time = self._format_time_for_user(start_time_utc)
-                        logger.info(f"Time slot {formatted_time} is not available, trying next option")
+                        logger.info(f"❌ Time slot {formatted_time} (requested: '{time_pref}') is not available")
+                        unavailable_times.append({
+                            "original": time_pref,
+                            "formatted": formatted_time,
+                            "start": start_time_utc,
+                        })
+                        
+                        # ✅ FIX: If user specified only one time and it's unavailable, return None
+                        if single_preferred_time:
+                            logger.warning(f"User requested specific time '{time_pref}' but it's not available. Not booking alternative.")
+                            # Store conflict info for better error message
+                            self._last_conflict_event = {
+                                "start": start_time_utc,
+                                "end": end_time_utc,
+                                "title": "Requested time slot",
+                            }
+                            return None
+                        
+                        # Multiple preferred times - try next one
                         continue
                 else:
                     # No service connection, return first parsed time
@@ -1045,10 +1117,31 @@ class CalendarAgent(BaseAgent):
                     
             except Exception as e:
                 logger.warning(f"Failed to parse preferred time '{time_pref}': {e}")
+                if single_preferred_time:
+                    # If only one time and we can't parse it, return None
+                    return None
                 continue
         
-        # If no preferred times worked, try to find any available slot
-        if service_connection:
+        # ✅ FIX: If user provided multiple preferred times and none worked, return None
+        # Don't automatically find alternatives - let the user know their preferences aren't available
+        if unavailable_times:
+            logger.warning(
+                f"All {len(unavailable_times)} preferred times are unavailable. "
+                f"Not booking alternative slot - user should be informed."
+            )
+            # Store first conflict for error message
+            if unavailable_times:
+                first_unavailable = unavailable_times[0]
+                self._last_conflict_event = {
+                    "start": first_unavailable["start"],
+                    "end": first_unavailable["start"] + timedelta(minutes=duration_minutes),
+                    "title": "Requested time slot",
+                }
+            return None
+        
+        # ✅ FIX: Only find alternatives if NO preferred times were provided
+        # This handles cases where user says "book a meeting" without specifying time
+        if not preferred_times and service_connection:
             user_tz = self._get_user_timezone()
             # Try common time slots: 9am, 10am, 11am, 2pm, 3pm, 4pm in user's timezone
             for days_ahead in range(1, 8):  # Check next 7 days
@@ -1066,7 +1159,7 @@ class CalendarAgent(BaseAgent):
                         
                         if self._check_time_slot_available(service_connection, start_time_utc, end_time_utc):
                             formatted_time = self._format_time_for_user(start_time_utc)
-                            logger.info(f"Found available slot: {formatted_time}")
+                            logger.info(f"✅ Found available slot (no preferred time specified): {formatted_time}")
                             return {
                                 "start": start_time_utc,
                                 "end": end_time_utc,
