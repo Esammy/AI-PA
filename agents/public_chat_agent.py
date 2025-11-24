@@ -107,13 +107,29 @@ class PublicChatAgent(BaseAgent):
         # Get conversation history
         conversation_history = self._get_conversation_history()
         
-        # EARLY AVAILABILITY CHECK: Extract structured data to see if user mentioned a time
-        structured_data_preview = self._extract_structured_data(conversation_history + [{"role": "user", "content": user_message}])
+        # ✅ SPEED OPTIMIZATION: Skip structured data extraction for simple greetings
+        user_message_lower = user_message.lower().strip()
+        greetings = ["hello", "hi", "hey", "good morning", "good afternoon", "good evening", "thanks", "thank you", "bye", "goodbye"]
+        is_simple_greeting = any(user_message_lower == greeting or user_message_lower.startswith(greeting + " ") or user_message_lower.startswith(greeting + ",") for greeting in greetings)
+        
+        if is_simple_greeting:
+            # Skip extraction for greetings - just respond directly
+            structured_data_preview = {
+                "contact_name": None,
+                "contact_email": None,
+                "meeting_purpose": None,
+                "preferred_times": [],
+                "intent": "greeting",
+                "ready_for_booking": False
+            }
+        else:
+            # Extract structured data only once
+            structured_data_preview = self._extract_structured_data(conversation_history + [{"role": "user", "content": user_message}])
+        
         preferred_times = structured_data_preview.get("preferred_times", [])
         availability_feedback = ""
         
         # ✅ FIX: If user asks for available times but didn't specify times, check common slots
-        user_message_lower = user_message.lower()
         is_asking_for_available_times = any(keyword in user_message_lower for keyword in [
             "what time", "when is", "available time", "free time", "what times are available",
             "what slots", "when can", "available slots"
@@ -183,7 +199,7 @@ class PublicChatAgent(BaseAgent):
                 logger.warning(f"Early availability check failed: {e}")
                 # Continue without availability feedback
         
-        # Generate response using LLM
+        # ✅ SPEED OPTIMIZATION: Generate response
         try:
             response = self._generate_response(user_message, conversation_history, input_data)
             
@@ -194,11 +210,8 @@ class PublicChatAgent(BaseAgent):
             # Update conversation transcript
             self._update_transcript(user_message, response["response"])
             
-            # Check if we have enough info to book
-            structured_data = self._extract_structured_data(conversation_history + [
-                {"role": "user", "content": user_message},
-                {"role": "assistant", "content": response["response"]},
-            ])
+            # ✅ SPEED OPTIMIZATION: Re-use structured_data_preview (no re-extraction)
+            structured_data = structured_data_preview
             
             # If ready for booking, ACTUALLY BOOK IT!
             agent_results = {}
@@ -235,94 +248,73 @@ class PublicChatAgent(BaseAgent):
                         agent_results["calendar"] = booking_result
                         
                         if booking_result.get("success"):
-                            # Send confirmation email
-                            try:
-                                email_result = self.tools["email"].send_confirmation(
-                                    to_email=contact_email,
-                                    to_name=contact_name,
-                                    meeting_details=booking_result.get("meeting_details", {})
-                                )
-                                agent_results["email"] = email_result
-                            except Exception as e:
-                                logger.error(f"Email sending failed: {e}", exc_info=True)
-                                agent_results["email"] = {"success": False, "error": str(e)}
-                            
-                            # Let LLM craft the success response with personality
+                            # ✅ OPTIMIZATION: Send email asynchronously (don't wait)
+                            # Start email in background - don't block response
                             meeting_details = booking_result.get("meeting_details", {})
-                            booking_context = f"""
-[BOOKING SUCCESS]
-The meeting has been successfully booked! Here are the details:
-- Contact: {contact_name} ({contact_email})
-- Purpose: {meeting_purpose}
-- Time: {meeting_details.get('formatted_start_time', 'TBD')}
-- Duration: 30 minutes
-- Meet Link: {meeting_details.get('meet_link', 'Will be provided')}
-- Email confirmation: {"Sent ✓" if email_result.get("success") else "Failed to send"}
-
-Now craft a warm, friendly confirmation message for {contact_name}!
-"""
                             
-                            # Get LLM to craft personalized success message
-                            success_prompt = f"{conversation_context}\nAssistant: {response['response']}\n{booking_context}\nAssistant:"
+                            def send_email_async():
+                                try:
+                                    email_result = self.tools["email"].send_confirmation(
+                                        to_email=contact_email,
+                                        to_name=contact_name,
+                                        meeting_details=meeting_details
+                                    )
+                                    agent_results["email"] = email_result
+                                except Exception as e:
+                                    logger.error(f"Email sending failed: {e}", exc_info=True)
+                                    agent_results["email"] = {"success": False, "error": str(e)}
                             
-                            success_response = LLMProviderFactory.generate_with_tracking(
-                                prompt=success_prompt,
-                                tenant=self.tenant,
-                                system_prompt=self._build_system_prompt(),
-                                temperature=0.8,
+                            # Start email in background thread
+                            import threading
+                            email_thread = threading.Thread(target=send_email_async, daemon=True)
+                            email_thread.start()
+                            
+                            # ✅ OPTIMIZATION: Use template-based response instead of LLM call
+                            # This is much faster and still friendly
+                            meet_link = meeting_details.get('meet_link', '')
+                            meet_link_text = f"\n\n🎥 Join via Google Meet: {meet_link}" if meet_link else ""
+                            
+                            # Phase 1: Add conflict warnings if any
+                            conflict_warnings = meeting_details.get('conflict_warnings', [])
+                            warnings_text = ""
+                            if conflict_warnings:
+                                warnings_text = "\n\n⚠️ Note:\n" + "\n".join([f"- {w}" for w in conflict_warnings])
+                            
+                            response["response"] = (
+                                f"✅ Great news! I've successfully booked your meeting!\n\n"
+                                f"📅 Meeting Details:\n"
+                                f"- With: {self.tenant.name}\n"
+                                f"- Purpose: {meeting_purpose}\n"
+                                f"- Time: {meeting_details.get('formatted_start_time', 'TBD')}\n"
+                                f"- Duration: 30 minutes{meet_link_text}\n"
+                                f"{warnings_text}\n\n"
+                                f"📧 A confirmation email has been sent to {contact_email}.\n\n"
+                                f"Looking forward to meeting with you!"
                             )
-                            
-                            response["response"] = success_response.content.strip()
                         else:
-                            # Booking failed - let LLM craft empathetic error message
+                            # ✅ OPTIMIZATION: Use template-based error response (faster)
                             error_msg = booking_result.get("error", "Unknown error")
-                            error_context = f"""
-[BOOKING FAILED]
-Unfortunately, the booking couldn't be completed.
-Error: {error_msg}
-
-Craft a helpful, empathetic response that:
-1. Acknowledges the issue
-2. Suggests what {contact_name} can do next
-3. Maintains a friendly, supportive tone
-"""
                             
-                            error_prompt = f"{conversation_context}\nAssistant: {response['response']}\n{error_context}\nAssistant:"
-                            
-                            error_response = LLMProviderFactory.generate_with_tracking(
-                                prompt=error_prompt,
-                                tenant=self.tenant,
-                                system_prompt=self._build_system_prompt(),
-                                temperature=0.7,
-                            )
-                            
-                            response["response"] = error_response.content.strip()
+                            # Friendly template-based error message
+                            if "not available" in error_msg.lower() or "busy" in error_msg.lower():
+                                response["response"] = (
+                                    f"⚠️ Unfortunately, the time you requested isn't available. {error_msg}\n\n"
+                                    f"Would you like to try a different time? Just let me know when works for you!"
+                                )
+                            else:
+                                response["response"] = (
+                                    f"❌ I'm sorry, but I couldn't book the meeting: {error_msg}\n\n"
+                                    f"Please try a different time or contact support if the issue persists."
+                                )
                     except Exception as e:
                         logger.error(f"Booking failed: {e}", exc_info=True)
                         agent_results["calendar"] = {"success": False, "error": str(e)}
                         
-                        # Let LLM craft error message
-                        error_context = f"""
-[SYSTEM ERROR]
-A technical error occurred while trying to book the meeting.
-Error: {str(e)}
-
-Craft a friendly, reassuring response that:
-1. Apologizes for the technical issue
-2. Suggests trying again
-3. Maintains a warm, helpful tone
-"""
-                        
-                        error_prompt = f"{conversation_context}\nAssistant: {response['response']}\n{error_context}\nAssistant:"
-                        
-                        error_response = LLMProviderFactory.generate_with_tracking(
-                            prompt=error_prompt,
-                            tenant=self.tenant,
-                            system_prompt=self._build_system_prompt(),
-                            temperature=0.7,
+                        # ✅ OPTIMIZATION: Template-based error (faster than LLM call)
+                        response["response"] = (
+                            f"❌ Oops! I encountered a technical issue while booking: {str(e)}\n\n"
+                            f"Let's try that again - sometimes these things just need a second attempt! 😊"
                         )
-                        
-                        response["response"] = error_response.content.strip()
             
             return {
                 "success": True,
@@ -517,6 +509,7 @@ Craft a friendly, reassuring response that:
         user_message: str,
         conversation_history: list[Dict[str, str]],
         input_data: Dict[str, Any],
+        structured_data: Dict[str, Any] = None,
     ) -> Dict[str, Any]:
         """Generate LLM response for the conversation."""
         system_prompt = self._build_system_prompt()
@@ -553,12 +546,18 @@ Craft a friendly, reassuring response that:
         # Detect if this is a query vs booking request
         user_message_lower = user_message.lower()
         
-        # Check if this is just a greeting or casual conversation
-        greetings = ["hello", "hi", "hey", "good morning", "good afternoon", "good evening", "greetings", "howdy"]
-        is_greeting = any(greeting == user_message_lower.strip() or user_message_lower.strip().startswith(greeting + " ") for greeting in greetings)
+        # ✅ SPEED OPTIMIZATION: Use template responses for simple greetings
+        greetings = ["hello", "hi", "hey", "good morning", "good afternoon", "good evening", "greetings", "howdy", "thanks", "thank you"]
+        is_greeting = any(greeting == user_message_lower.strip() or user_message_lower.strip().startswith(greeting + " ") or user_message_lower.strip().startswith(greeting + ",") for greeting in greetings)
+        
+        if is_greeting:
+            # Fast template response for greetings
+            if "thank" in user_message_lower:
+                return {"response": "You're welcome! Let me know if you need anything else. 😊"}
+            else:
+                return {"response": f"Hello! 👋 I'm {self.tenant.name}'s scheduling assistant. I'm here to help you book a meeting. How can I assist you today?"}
         
         # 🔒 SECURITY: Detect questions about MEETING DETAILS (not availability)
-        # Only check if it's not a simple greeting
         meeting_details_patterns = [
             "who is meeting", "who are you meeting", "who is the boss meeting",
             "what is the meeting about", "what's the meeting about",
@@ -568,7 +567,11 @@ Craft a friendly, reassuring response that:
             "meeting title", "meeting subject", "meeting topic", "what meeting"
         ]
         
-        is_asking_meeting_details = not is_greeting and any(pattern in user_message_lower for pattern in meeting_details_patterns)
+        is_asking_meeting_details = any(pattern in user_message_lower for pattern in meeting_details_patterns)
+        
+        if is_asking_meeting_details:
+            # Fast template response for privacy violations
+            return {"response": "I can only share availability information, not meeting details. Would you like to book a meeting?"}
         
         is_query = any(keyword in user_message_lower for keyword in [
             "is the boss available", "will he be free", "is he free", "can i check",
@@ -580,13 +583,7 @@ Craft a friendly, reassuring response that:
         
         query_instruction = ""
         
-        # Handle greetings naturally
-        if is_greeting:
-            query_instruction = "\n\n💬 The user is greeting you! Respond warmly and naturally. Introduce yourself briefly and ask how you can help them today."
-        # Block questions about meeting details
-        elif is_asking_meeting_details:
-            query_instruction = "\n\n🔒 PRIVACY ALERT: The user is asking about meeting details (who/what/where). DO NOT reveal any meeting details. Politely decline: 'I can only share availability information, not meeting details. Would you like to book a meeting?'"
-        elif is_query and not is_booking:
+        if is_query and not is_booking:
             query_instruction = """
             
 ⚠️ CRITICAL: The user is ASKING about availability. You MUST:

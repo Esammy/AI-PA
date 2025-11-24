@@ -6,7 +6,7 @@ from __future__ import annotations
 import logging
 import uuid
 from datetime import datetime, timedelta, timezone as dt_timezone
-from typing import Optional
+from typing import Any, Optional
 
 import pytz
 from django.core.validators import RegexValidator
@@ -399,6 +399,72 @@ class UserPreference(TenantAwareModel):
         db_table = "user_preferences"
 
 
+class TenantPreference(TenantAwareModel):
+    """
+    Stores tenant-level preferences for scheduling, meetings, and AI behavior.
+    Phase 1: Foundation Intelligence - Comprehensive preference system.
+    """
+    
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    tenant = models.OneToOneField(
+        Tenant,
+        on_delete=models.CASCADE,
+        related_name="preferences",
+    )
+    
+    # Work Schedule Preferences
+    work_start_time = models.TimeField(default="09:00")
+    work_end_time = models.TimeField(default="17:00")
+    work_days = models.JSONField(default=list, help_text="List of work days: ['monday', 'tuesday', ...]")
+    
+    # Meeting Preferences
+    min_meeting_duration = models.IntegerField(default=30, help_text="Minimum meeting duration in minutes")
+    max_meeting_duration = models.IntegerField(default=120, help_text="Maximum meeting duration in minutes")
+    buffer_time_minutes = models.IntegerField(default=15, help_text="Buffer time between meetings")
+    max_meetings_per_day = models.IntegerField(null=True, blank=True, help_text="Maximum meetings per day")
+    
+    # Focus Time Preferences
+    focus_time_blocks = models.JSONField(default=list, help_text="[{'day': 'friday', 'start': '14:00', 'end': '17:00'}]")
+    deep_work_duration = models.IntegerField(default=120, help_text="Preferred focus block length in minutes")
+    
+    # Communication Preferences
+    reminder_lead_time = models.IntegerField(default=30, help_text="Minutes before meeting for reminder")
+    daily_summary_time = models.TimeField(null=True, blank=True, help_text="When to send daily summary")
+    weekly_planning_day = models.CharField(max_length=20, default="sunday")
+    
+    # Energy & Productivity Patterns (learned over time)
+    energy_pattern = models.JSONField(default=dict, help_text="{'morning': 'high', 'afternoon': 'medium', ...}")
+    preferred_meeting_times = models.JSONField(default=dict, help_text="Heatmap of accepted meetings by hour")
+    
+    # Personal Preferences
+    no_meeting_days = models.JSONField(default=list, help_text="Days to avoid meetings: ['friday']")
+    lunch_time_start = models.TimeField(default="12:00")
+    lunch_time_end = models.TimeField(default="13:00")
+    
+    # AI Behavior Preferences
+    proactivity_level = models.CharField(max_length=20, default="medium", choices=[
+        ("low", "Low"),
+        ("medium", "Medium"),
+        ("high", "High"),
+    ])
+    communication_style = models.CharField(max_length=20, default="professional", choices=[
+        ("casual", "Casual"),
+        ("professional", "Professional"),
+        ("formal", "Formal"),
+    ])
+    
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+    
+    objects: TenantScopedManager = TenantScopedManager()
+    
+    class Meta:
+        db_table = "tenant_preferences"
+    
+    def __str__(self) -> str:
+        return f"Preferences for {self.tenant.name}"
+
+
 class Contact(TenantAwareModel):
     """Lead or contact record synced across channels."""
 
@@ -424,6 +490,27 @@ class Contact(TenantAwareModel):
     metadata = models.JSONField(default=dict, blank=True)
     tags = models.JSONField(default=list, blank=True)
     last_interacted_at = models.DateTimeField(blank=True, null=True)
+    
+    # Phase 1: Relationship Intelligence
+    first_met_date = models.DateField(null=True, blank=True)
+    last_met_date = models.DateField(null=True, blank=True)
+    total_meetings = models.IntegerField(default=0)
+    meeting_frequency = models.CharField(max_length=50, blank=True, help_text="'weekly', 'monthly', etc.")
+    relationship_strength = models.CharField(
+        max_length=20,
+        default="new",
+        choices=[
+            ("new", "New"),
+            ("occasional", "Occasional"),
+            ("regular", "Regular"),
+            ("key", "Key"),
+        ]
+    )
+    
+    # Context
+    topics_discussed = models.JSONField(default=list, help_text="List of topics: ['budget', 'product launch', ...]")
+    last_discussion_summary = models.TextField(blank=True)
+    important_dates = models.JSONField(default=dict, help_text="{'birthday': '...', 'work_anniversary': '...'}")
 
     objects: TenantScopedManager = TenantScopedManager()
 
@@ -468,6 +555,11 @@ class Conversation(TenantAwareModel):
     embedding = models.JSONField(default=list, blank=True)
     metadata = models.JSONField(default=dict, blank=True)
     occurred_at = models.DateTimeField(default=timezone.now)
+    conversation_state = models.JSONField(default=dict, blank=True)
+    pending_action = models.JSONField(null=True, blank=True)
+    last_topic = models.CharField(max_length=200, blank=True)
+    sentiment = models.CharField(max_length=20, default="neutral")
+    urgency_level = models.CharField(max_length=20, default="normal")
     agent_role = models.CharField(
         max_length=32,
         choices=ROLE_CHOICES,
@@ -483,6 +575,18 @@ class Conversation(TenantAwareModel):
             models.Index(fields=("tenant", "occurred_at")),
             models.Index(fields=("tenant", "agent_role")),
         ]
+
+    def update_state(self, key: str, value: Any) -> None:
+        """Persist arbitrary conversation state for multi-turn flows."""
+        state = self.conversation_state or {}
+        state[key] = value
+        self.conversation_state = state
+        self.save(update_fields=["conversation_state"])
+
+    def get_state(self, key: str, default: Any = None) -> Any:
+        """Retrieve stored conversation state value."""
+        state = self.conversation_state or {}
+        return state.get(key, default)
 
 
 class CalendarEvent(TenantAwareModel):
@@ -516,6 +620,32 @@ class CalendarEvent(TenantAwareModel):
     location = models.CharField(max_length=255, blank=True)
     attendees = models.JSONField(default=list, blank=True)
     metadata = models.JSONField(default=dict, blank=True)
+    
+    # Phase 1: Meeting Context & Intelligence
+    # Note: attendees field already exists above, but we'll enhance it
+    meeting_series_id = models.UUIDField(null=True, blank=True, help_text="Link recurring meetings")
+    previous_meeting_id = models.ForeignKey(
+        'self',
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="next_meetings",
+        help_text="Link to previous meeting in series"
+    )
+    
+    # AI-Generated Content
+    ai_generated_agenda = models.TextField(blank=True)
+    meeting_prep_notes = models.TextField(blank=True)
+    related_documents = models.JSONField(default=list, help_text="[{'name': '...', 'url': '...'}]")
+    
+    # Post-Meeting Data
+    meeting_notes = models.TextField(blank=True)
+    action_items = models.JSONField(default=list, help_text="[{'task': '...', 'assignee': '...', 'due': '...', 'status': '...'}]")
+    key_decisions = models.JSONField(default=list)
+    next_meeting_suggested = models.DateTimeField(null=True, blank=True)
+    
+    # Purpose field (for meeting booking)
+    purpose = models.TextField(blank=True, help_text="Meeting purpose/description")
 
     objects: TenantScopedManager = TenantScopedManager()
 
@@ -565,6 +695,67 @@ class CalendarEvent(TenantAwareModel):
         except pytz.UnknownTimeZoneError:
             event_tz = pytz.UTC
         return self.end_at.astimezone(event_tz)
+
+
+class ScheduledNotification(TenantAwareModel):
+    """
+    Phase 2: Scheduled notifications for reminders, follow-ups, and daily summaries.
+    """
+    
+    NOTIFICATION_MEETING_REMINDER = "meeting_reminder"
+    NOTIFICATION_DAILY_SUMMARY = "daily_summary"
+    NOTIFICATION_FOLLOW_UP = "follow_up"
+    NOTIFICATION_WELLNESS = "wellness"
+    NOTIFICATION_FOCUS_TIME = "focus_time"
+    
+    NOTIFICATION_CHOICES = [
+        (NOTIFICATION_MEETING_REMINDER, "Meeting Reminder"),
+        (NOTIFICATION_DAILY_SUMMARY, "Daily Summary"),
+        (NOTIFICATION_FOLLOW_UP, "Follow-up"),
+        (NOTIFICATION_WELLNESS, "Wellness"),
+        (NOTIFICATION_FOCUS_TIME, "Focus Time"),
+    ]
+    
+    CHANNEL_EMAIL = "email"
+    CHANNEL_WHATSAPP = "whatsapp"
+    CHANNEL_SLACK = "slack"
+    
+    CHANNEL_CHOICES = [
+        (CHANNEL_EMAIL, "Email"),
+        (CHANNEL_WHATSAPP, "WhatsApp"),
+        (CHANNEL_SLACK, "Slack"),
+    ]
+    
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    notification_type = models.CharField(max_length=50, choices=NOTIFICATION_CHOICES)
+    related_event = models.ForeignKey(
+        CalendarEvent,
+        null=True,
+        blank=True,
+        on_delete=models.CASCADE,
+        related_name="scheduled_notifications"
+    )
+    scheduled_time = models.DateTimeField(help_text="When to send this notification")
+    sent = models.BooleanField(default=False)
+    sent_at = models.DateTimeField(null=True, blank=True)
+    content = models.TextField(help_text="Notification content/message")
+    subject = models.CharField(max_length=255, blank=True, help_text="Email subject or notification title")
+    channel = models.CharField(max_length=20, choices=CHANNEL_CHOICES, default=CHANNEL_EMAIL)
+    metadata = models.JSONField(default=dict, blank=True)
+    
+    objects: TenantScopedManager = TenantScopedManager()
+    
+    class Meta:
+        db_table = "scheduled_notifications"
+        indexes = [
+            models.Index(fields=("tenant", "scheduled_time", "sent")),
+            models.Index(fields=("tenant", "notification_type")),
+            models.Index(fields=("scheduled_time", "sent")),  # For querying due notifications
+        ]
+        ordering = ["scheduled_time"]
+    
+    def __str__(self) -> str:
+        return f"{self.notification_type} for {self.tenant.name} at {self.scheduled_time}"
 
 
 class AgentExecution(TenantAwareModel):

@@ -7,8 +7,16 @@ from .views import (
     GoogleCalendarConnectView,
     ServiceDisconnectView,
     ServiceStatusView,
+    auto_block_focus_time,
     google_calendar_callback,
+    learn_preferences_from_history,
     oauth_config_check,
+    preference_suggestions,
+    preferences_view,
+    schedule_daily_summary,
+    schedule_wellness_reminders,
+    send_due_notifications,
+    suggest_optimal_times,
 )
 
 app_name = 'services'
@@ -19,5 +27,14 @@ urlpatterns = [
     path('calendar/google/callback/', google_calendar_callback, name='google-calendar-callback'),
     path('disconnect/', ServiceDisconnectView.as_view(), name='service-disconnect'),
     path('oauth-config-check/', oauth_config_check, name='oauth-config-check'),
+    # Phase 1: Preferences endpoints
+    path('preferences/', preferences_view, name='preferences'),
+    path('preferences/learn-from-history/', learn_preferences_from_history, name='learn-preferences'),
+    path('preferences/suggestions/', preference_suggestions, name='preference-suggestions'),
+    # Phase 2: Proactive Intelligence endpoints
+    path('notifications/send-due/', send_due_notifications, name='send-due-notifications'),
+    path('notifications/daily-summary/', schedule_daily_summary, name='schedule-daily-summary'),
+    path('focus-time/auto-block/', auto_block_focus_time, name='auto-block-focus-time'),
+    path('optimal-times/', suggest_optimal_times, name='suggest-optimal-times'),
+    path('wellness/reminders/', schedule_wellness_reminders, name='schedule-wellness-reminders'),
 ]
-

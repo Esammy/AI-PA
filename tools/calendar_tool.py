@@ -23,11 +23,58 @@ class CalendarTool(BaseTool):
     - Boss: Can list, read, create, update, and delete events
     """
     
+    # ✅ OPTIMIZATION: Simple cache for calendar queries (class-level to share across instances)
+    _cache = {}
+    _cache_ttl = 30  # 30 seconds cache
+    
     def __init__(self, tenant, access_level: str = BaseTool.ACCESS_PUBLIC):
         super().__init__(tenant, access_level)
         
         # Initialize calendar agent lazily (only when needed)
         self._calendar_agent = None
+    
+    def _get_cache_key(self, method_name: str) -> str:
+        """Generate cache key for tenant + method."""
+        from django.utils import timezone
+        # Include current hour to invalidate cache hourly
+        current_hour = timezone.now().strftime("%Y-%m-%d-%H")
+        return f"{self.tenant.id}:{method_name}:{current_hour}"
+    
+    def _get_cached_result(self, method_name: str):
+        """Get cached result if available and not expired."""
+        from django.utils import timezone
+        cache_key = self._get_cache_key(method_name)
+        
+        if cache_key in self._cache:
+            cached_data, cached_time = self._cache[cache_key]
+            age = (timezone.now() - cached_time).total_seconds()
+            if age < self._cache_ttl:
+                logger.debug(f"Cache hit for {method_name}")
+                return cached_data
+            else:
+                # Expired, remove from cache
+                del self._cache[cache_key]
+        
+        return None
+    
+    def _set_cached_result(self, method_name: str, result: Dict[str, Any]):
+        """Cache result with timestamp."""
+        from django.utils import timezone
+        cache_key = self._get_cache_key(method_name)
+        self._cache[cache_key] = (result, timezone.now())
+        
+        # Clean old cache entries (keep only last 100)
+        if len(self._cache) > 100:
+            # Remove oldest entries
+            sorted_items = sorted(self._cache.items(), key=lambda x: x[1][1])
+            for key, _ in sorted_items[:-100]:
+                del self._cache[key]
+    
+    def _invalidate_cache(self):
+        """Invalidate all cache for this tenant (e.g., after booking)."""
+        keys_to_remove = [k for k in self._cache.keys() if k.startswith(f"{self.tenant.id}:")]
+        for key in keys_to_remove:
+            del self._cache[key]
     
     @property
     def calendar_agent(self):

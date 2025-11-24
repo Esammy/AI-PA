@@ -391,8 +391,9 @@ class EmailAgent(BaseAgent):
             iCalendar format string (empty string if error)
         """
         try:
-            from datetime import datetime
+            from datetime import datetime, timezone
             import uuid
+            import pytz
             
             # Parse times (they're in ISO format)
             start_time_str = meeting_details.get('start_time', '')
@@ -411,7 +412,7 @@ class EmailAgent(BaseAgent):
                     if '+' not in start_time_str and 'Z' not in start_time_str:
                         # Assume UTC if no timezone
                         from django.utils import timezone as dt_timezone
-                        start_time = dt_timezone.make_aware(start_time, dt_timezone.utc)
+                        start_time = dt_timezone.make_aware(start_time, pytz.UTC)
                 
                 if end_time_str.endswith('Z'):
                     end_time = datetime.fromisoformat(end_time_str.replace('Z', '+00:00'))
@@ -419,22 +420,24 @@ class EmailAgent(BaseAgent):
                     end_time = datetime.fromisoformat(end_time_str.replace('+00:00', '').replace('Z', ''))
                     if '+' not in end_time_str and 'Z' not in end_time_str:
                         from django.utils import timezone as dt_timezone
-                        end_time = dt_timezone.make_aware(end_time, dt_timezone.utc)
+                        end_time = dt_timezone.make_aware(end_time, pytz.UTC)
             except Exception as e:
                 logger.error(f"Failed to parse meeting times for .ics: {e}")
                 return ""
             
             # Ensure times are timezone-aware and in UTC
             from django.utils import timezone as dt_timezone
-            if timezone.is_naive(start_time):
-                start_time = timezone.make_aware(start_time, dt_timezone.utc)
-            else:
-                start_time = start_time.astimezone(dt_timezone.utc)
+            utc_tz = pytz.UTC
             
-            if timezone.is_naive(end_time):
-                end_time = timezone.make_aware(end_time, dt_timezone.utc)
+            if dt_timezone.is_naive(start_time):
+                start_time = dt_timezone.make_aware(start_time, utc_tz)
             else:
-                end_time = end_time.astimezone(dt_timezone.utc)
+                start_time = start_time.astimezone(utc_tz)
+            
+            if dt_timezone.is_naive(end_time):
+                end_time = dt_timezone.make_aware(end_time, utc_tz)
+            else:
+                end_time = end_time.astimezone(utc_tz)
             
             # Format for iCal (UTC with Z suffix)
             start_ical = start_time.strftime('%Y%m%dT%H%M%SZ')

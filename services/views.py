@@ -19,7 +19,12 @@ from rest_framework.views import APIView
 from django.utils.decorators import method_decorator
 from django_ratelimit.decorators import ratelimit
 
-from tenancy.models import ServiceConnection
+from services.focus_time_service import FocusTimeService
+from services.notification_service import DailySummaryService, NotificationService
+from services.optimal_time_service import OptimalTimeService
+from services.preference_learning import PreferenceLearningService
+from services.wellness_service import WellnessService
+from tenancy.models import CalendarEvent, ServiceConnection, TenantPreference
 
 from .google_oauth import GoogleOAuthService
 from .utils import sign_oauth_state, verify_oauth_state, validate_redirect_url
@@ -498,3 +503,372 @@ def oauth_config_check(request):
         },
         status=status.HTTP_200_OK,
     )
+
+
+# Phase 1: Preferences API Endpoints
+@api_view(['GET', 'POST', 'PATCH'])
+@permission_classes([IsAuthenticated])
+def preferences_view(request):
+    """
+    Get or update tenant preferences.
+    
+    GET: Retrieve current preferences
+    POST/PATCH: Update preferences
+    """
+    tenant = getattr(request, 'tenant', None)
+    if not tenant:
+        tenant_id = getattr(request, 'tenant_id', None)
+        if tenant_id:
+            from tenancy.models import Tenant
+            try:
+                tenant = Tenant.objects.by_external_id(tenant_id).get()
+                request.tenant = tenant
+            except Tenant.DoesNotExist:
+                return Response(
+                    {'error': 'Tenant not found'},
+                    status=status.HTTP_404_NOT_FOUND,
+                )
+    
+    if not tenant:
+        return Response(
+            {'error': 'Tenant not available. Ensure you are authenticated.'},
+            status=status.HTTP_401_UNAUTHORIZED,
+        )
+    
+    if request.method == 'GET':
+        prefs, _ = TenantPreference.objects.get_or_create(tenant=tenant)
+        
+        return Response({
+            'work_start_time': str(prefs.work_start_time),
+            'work_end_time': str(prefs.work_end_time),
+            'work_days': prefs.work_days,
+            'min_meeting_duration': prefs.min_meeting_duration,
+            'max_meeting_duration': prefs.max_meeting_duration,
+            'buffer_time_minutes': prefs.buffer_time_minutes,
+            'max_meetings_per_day': prefs.max_meetings_per_day,
+            'focus_time_blocks': prefs.focus_time_blocks,
+            'deep_work_duration': prefs.deep_work_duration,
+            'reminder_lead_time': prefs.reminder_lead_time,
+            'daily_summary_time': str(prefs.daily_summary_time) if prefs.daily_summary_time else None,
+            'weekly_planning_day': prefs.weekly_planning_day,
+            'energy_pattern': prefs.energy_pattern,
+            'preferred_meeting_times': prefs.preferred_meeting_times,
+            'no_meeting_days': prefs.no_meeting_days,
+            'lunch_time_start': str(prefs.lunch_time_start),
+            'lunch_time_end': str(prefs.lunch_time_end),
+            'proactivity_level': prefs.proactivity_level,
+            'communication_style': prefs.communication_style,
+        })
+    
+    # POST/PATCH: Update preferences
+    prefs, _ = TenantPreference.objects.get_or_create(tenant=tenant)
+    
+    # Update fields from request data
+    update_fields = []
+    for field in [
+        'work_start_time', 'work_end_time', 'work_days',
+        'min_meeting_duration', 'max_meeting_duration', 'buffer_time_minutes',
+        'max_meetings_per_day', 'focus_time_blocks', 'deep_work_duration',
+        'reminder_lead_time', 'daily_summary_time', 'weekly_planning_day',
+        'energy_pattern', 'preferred_meeting_times', 'no_meeting_days',
+        'lunch_time_start', 'lunch_time_end', 'proactivity_level', 'communication_style'
+    ]:
+        if field in request.data:
+            value = request.data[field]
+            # Handle time fields
+            if field in ['work_start_time', 'work_end_time', 'lunch_time_start', 'lunch_time_end', 'daily_summary_time']:
+                if isinstance(value, str):
+                    from datetime import datetime
+                    try:
+                        value = datetime.strptime(value, '%H:%M').time()
+                    except:
+                        continue
+            setattr(prefs, field, value)
+            update_fields.append(field)
+    
+    if update_fields:
+        prefs.save(update_fields=update_fields)
+    
+    return Response({
+        'success': True,
+        'message': f'Updated {len(update_fields)} preference(s)',
+        'updated_fields': update_fields
+    })
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def learn_preferences_from_history(request):
+    """
+    Analyze user's meeting history and automatically update preferences.
+    Phase 1: Preference Learning Service
+    """
+    tenant = getattr(request, 'tenant', None)
+    if not tenant:
+        tenant_id = getattr(request, 'tenant_id', None)
+        if tenant_id:
+            from tenancy.models import Tenant
+            try:
+                tenant = Tenant.objects.by_external_id(tenant_id).get()
+                request.tenant = tenant
+            except Tenant.DoesNotExist:
+                return Response(
+                    {'error': 'Tenant not found'},
+                    status=status.HTTP_404_NOT_FOUND,
+                )
+    
+    if not tenant:
+        return Response(
+            {'error': 'Tenant not available. Ensure you are authenticated.'},
+            status=status.HTTP_401_UNAUTHORIZED,
+        )
+    
+    learning_service = PreferenceLearningService(tenant)
+    result = learning_service.analyze_and_update_preferences()
+    
+    return Response(result, status=status.HTTP_200_OK if result.get('status') == 'success' else status.HTTP_400_BAD_REQUEST)
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def preference_suggestions(request):
+    """
+    Get AI-suggested preference changes based on current patterns.
+    """
+    tenant = getattr(request, 'tenant', None)
+    if not tenant:
+        tenant_id = getattr(request, 'tenant_id', None)
+        if tenant_id:
+            from tenancy.models import Tenant
+            try:
+                tenant = Tenant.objects.by_external_id(tenant_id).get()
+                request.tenant = tenant
+            except Tenant.DoesNotExist:
+                return Response(
+                    {'error': 'Tenant not found'},
+                    status=status.HTTP_404_NOT_FOUND,
+                )
+    
+    if not tenant:
+        return Response(
+            {'error': 'Tenant not available. Ensure you are authenticated.'},
+            status=status.HTTP_401_UNAUTHORIZED,
+        )
+    
+    # Get current preferences
+    prefs, _ = TenantPreference.objects.get_or_create(tenant=tenant)
+    
+    suggestions = []
+    
+    # Suggest work hours if not set
+    if not prefs.work_days:
+        suggestions.append({
+            'field': 'work_days',
+            'suggestion': ['monday', 'tuesday', 'wednesday', 'thursday', 'friday'],
+            'reason': 'Default work week'
+        })
+    
+    # Suggest buffer time if meetings are often back-to-back
+    if prefs.buffer_time_minutes < 15:
+        suggestions.append({
+            'field': 'buffer_time_minutes',
+            'suggestion': 15,
+            'reason': 'Recommended minimum buffer between meetings'
+        })
+    
+    return Response({
+        'suggestions': suggestions,
+            'count': len(suggestions)
+        })
+
+
+# Phase 2: Proactive Intelligence API Endpoints
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def send_due_notifications(request):
+    """
+    Send all due notifications for the tenant.
+    Typically called by a scheduled task (cron/Celery).
+    """
+    tenant = getattr(request, 'tenant', None)
+    if not tenant:
+        tenant_id = getattr(request, 'tenant_id', None)
+        if tenant_id:
+            from tenancy.models import Tenant
+            try:
+                tenant = Tenant.objects.by_external_id(tenant_id).get()
+                request.tenant = tenant
+            except Tenant.DoesNotExist:
+                return Response(
+                    {'error': 'Tenant not found'},
+                    status=status.HTTP_404_NOT_FOUND,
+                )
+    
+    if not tenant:
+        return Response(
+            {'error': 'Tenant not available. Ensure you are authenticated.'},
+            status=status.HTTP_401_UNAUTHORIZED,
+        )
+    
+    notification_service = NotificationService(tenant)
+    result = notification_service.send_due_notifications()
+    
+    return Response(result)
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def schedule_daily_summary(request):
+    """
+    Schedule a daily summary notification.
+    
+    POST body:
+    {
+        "summary_time": "08:00"  # Time in HH:MM format
+    }
+    """
+    tenant = getattr(request, 'tenant', None)
+    if not tenant:
+        tenant_id = getattr(request, 'tenant_id', None)
+        if tenant_id:
+            from tenancy.models import Tenant
+            try:
+                tenant = Tenant.objects.by_external_id(tenant_id).get()
+                request.tenant = tenant
+            except Tenant.DoesNotExist:
+                return Response(
+                    {'error': 'Tenant not found'},
+                    status=status.HTTP_404_NOT_FOUND,
+                )
+    
+    if not tenant:
+        return Response(
+            {'error': 'Tenant not available. Ensure you are authenticated.'},
+            status=status.HTTP_401_UNAUTHORIZED,
+        )
+    
+    summary_time_str = request.data.get('summary_time', '08:00')
+    try:
+        from datetime import datetime
+        summary_time = datetime.strptime(summary_time_str, '%H:%M').time()
+    except ValueError:
+        return Response(
+            {'error': 'Invalid time format. Use HH:MM (e.g., "08:00")'},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+    
+    summary_service = DailySummaryService(tenant)
+    notification = summary_service.schedule_daily_summary(summary_time)
+    
+    return Response({
+        'success': True,
+        'notification_id': str(notification.id),
+        'scheduled_time': notification.scheduled_time.isoformat(),
+        'message': 'Daily summary scheduled successfully'
+    })
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def auto_block_focus_time(request):
+    """
+    Analyze calendar and automatically block focus time.
+    """
+    tenant = getattr(request, 'tenant', None)
+    if not tenant:
+        tenant_id = getattr(request, 'tenant_id', None)
+        if tenant_id:
+            from tenancy.models import Tenant
+            try:
+                tenant = Tenant.objects.by_external_id(tenant_id).get()
+                request.tenant = tenant
+            except Tenant.DoesNotExist:
+                return Response(
+                    {'error': 'Tenant not found'},
+                    status=status.HTTP_404_NOT_FOUND,
+                )
+    
+    if not tenant:
+        return Response(
+            {'error': 'Tenant not available. Ensure you are authenticated.'},
+            status=status.HTTP_401_UNAUTHORIZED,
+        )
+    
+    focus_service = FocusTimeService(tenant)
+    result = focus_service.analyze_and_block_focus_time()
+    
+    return Response(result)
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def suggest_optimal_times(request):
+    """
+    Get optimal time suggestions for meetings.
+    
+    Query params:
+    - duration_minutes: Meeting duration (default: 30)
+    - days_ahead: How many days ahead to look (default: 7)
+    """
+    tenant = getattr(request, 'tenant', None)
+    if not tenant:
+        tenant_id = getattr(request, 'tenant_id', None)
+        if tenant_id:
+            from tenancy.models import Tenant
+            try:
+                tenant = Tenant.objects.by_external_id(tenant_id).get()
+                request.tenant = tenant
+            except Tenant.DoesNotExist:
+                return Response(
+                    {'error': 'Tenant not found'},
+                    status=status.HTTP_404_NOT_FOUND,
+                )
+    
+    if not tenant:
+        return Response(
+            {'error': 'Tenant not available. Ensure you are authenticated.'},
+            status=status.HTTP_401_UNAUTHORIZED,
+        )
+    
+    duration_minutes = int(request.query_params.get('duration_minutes', 30))
+    days_ahead = int(request.query_params.get('days_ahead', 7))
+    
+    optimal_service = OptimalTimeService(tenant)
+    suggestions = optimal_service.suggest_optimal_times(duration_minutes, days_ahead)
+    
+    return Response({
+        'suggestions': suggestions,
+        'count': len(suggestions)
+    })
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def schedule_wellness_reminders(request):
+    """
+    Analyze upcoming meetings and schedule wellness reminders.
+    """
+    tenant = getattr(request, 'tenant', None)
+    if not tenant:
+        tenant_id = getattr(request, 'tenant_id', None)
+        if tenant_id:
+            from tenancy.models import Tenant
+            try:
+                tenant = Tenant.objects.by_external_id(tenant_id).get()
+                request.tenant = tenant
+            except Tenant.DoesNotExist:
+                return Response(
+                    {'error': 'Tenant not found'},
+                    status=status.HTTP_404_NOT_FOUND,
+                )
+    
+    if not tenant:
+        return Response(
+            {'error': 'Tenant not available. Ensure you are authenticated.'},
+            status=status.HTTP_401_UNAUTHORIZED,
+        )
+    
+    wellness_service = WellnessService(tenant)
+    result = wellness_service.analyze_and_schedule_wellness_reminders()
+    
+    return Response(result)

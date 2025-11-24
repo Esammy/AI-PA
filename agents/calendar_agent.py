@@ -14,6 +14,9 @@ from django.db import transaction
 from django.db.utils import OperationalError
 from django.utils import timezone
 
+from services.conflict_analyzer import ConflictAnalyzer
+from services.meeting_prep_service import MeetingPrepService
+from services.notification_service import NotificationService
 from tenancy.models import CalendarEvent, Contact, ServiceConnection
 
 from .base_agent import BaseAgent
@@ -714,7 +717,8 @@ class CalendarAgent(BaseAgent):
                         external_id=google_event_id,  # Set immediately
                         organizer_email=self.tenant.primary_contact_email or "",
                         status=CalendarEvent.STATUS_SCHEDULED,
-                        attendees=[contact_email] if contact_email else [],
+                        attendees=[{"email": contact_email, "name": contact_name}] if contact_email else [],
+                        purpose=meeting_purpose,  # Phase 1: Store purpose
                         metadata={
                             "contact_name": contact_name,
                             "contact_id": str(contact.id) if contact else None,
@@ -723,6 +727,22 @@ class CalendarAgent(BaseAgent):
                             "calendar_link": html_link,
                         },
                     )
+                    
+                    # Phase 1: Generate meeting prep notes and agenda
+                    try:
+                        prep_service = MeetingPrepService(self.tenant)
+                        prep_service.generate_prep_notes(calendar_event)
+                        logger.info(f"Generated prep notes for event {calendar_event.id}")
+                    except Exception as e:
+                        logger.warning(f"Failed to generate prep notes: {e}", exc_info=True)
+                    
+                    # Phase 2: Schedule meeting reminders
+                    try:
+                        notification_service = NotificationService(self.tenant)
+                        notification_service.schedule_meeting_reminders(calendar_event)
+                        logger.info(f"Scheduled reminders for event {calendar_event.id}")
+                    except Exception as e:
+                        logger.warning(f"Failed to schedule reminders: {e}", exc_info=True)
                 except Exception as e:
                     # Database creation failed - cleanup Google Calendar event
                     logger.error(f"Failed to create database event after Google Calendar success: {e}", exc_info=True)
@@ -766,6 +786,15 @@ class CalendarAgent(BaseAgent):
                     },
                 )
 
+                # Phase 1: Include conflict analysis warnings if any
+                conflict_warnings = []
+                if hasattr(self, '_last_conflict_analysis') and self._last_conflict_analysis:
+                    analysis = self._last_conflict_analysis
+                    # Only include warnings, not conflicts (conflicts would have blocked booking)
+                    for warning in analysis.get('warnings', []):
+                        if warning.get('severity') in ['medium', 'high']:
+                            conflict_warnings.append(warning.get('message', ''))
+                
                 # ✅ Phase 2: Return success response with Meet link and calendar link
                 return {
                     "success": True,
@@ -783,6 +812,8 @@ class CalendarAgent(BaseAgent):
                         # ✅ Phase 2: Include Meet link and calendar link
                         "meet_link": meet_link,
                         "calendar_link": html_link,
+                        # Phase 1: Include conflict warnings
+                        "conflict_warnings": conflict_warnings,
                     },
                 }
 
@@ -1081,9 +1112,21 @@ class CalendarAgent(BaseAgent):
                 if service_connection:
                     if self._check_time_slot_available(service_connection, start_time_utc, end_time_utc):
                         logger.info(f"✅ Found available slot for preferred time: {time_pref}")
+                        
+                        # Phase 1: Analyze conflicts before returning
+                        conflict_analyzer = ConflictAnalyzer(self.tenant)
+                        conflict_analysis = conflict_analyzer.analyze_booking_impact(
+                            proposed_time=start_time_utc,
+                            duration_minutes=duration_minutes
+                        )
+                        
+                        # Store conflict analysis for use in booking
+                        self._last_conflict_analysis = conflict_analysis
+                        
                         return {
                             "start": start_time_utc,
                             "end": end_time_utc,
+                            "conflict_analysis": conflict_analysis,  # Include in return
                         }
                     else:
                         # Slot is busy
