@@ -6,9 +6,10 @@ Wraps CalendarAgent methods and enforces permission-based access.
 from __future__ import annotations
 
 import logging
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, Dict, List
 
+import pytz
 from .base_tool import BaseTool
 
 logger = logging.getLogger(__name__)
@@ -75,6 +76,103 @@ class CalendarTool(BaseTool):
         keys_to_remove = [k for k in self._cache.keys() if k.startswith(f"{self.tenant.id}:")]
         for key in keys_to_remove:
             del self._cache[key]
+
+    def _normalize_range_to_utc(self, start_date: datetime | None, end_date: datetime | None) -> tuple[datetime, datetime]:
+        """Ensure start/end datetimes are timezone-aware and converted to UTC."""
+        from django.utils import timezone as django_timezone
+
+        if start_date is None:
+            start_date = django_timezone.now()
+        if end_date is None:
+            end_date = start_date + timedelta(days=7)
+
+        if django_timezone.is_naive(start_date):
+            start_date = django_timezone.make_aware(start_date)
+        if django_timezone.is_naive(end_date):
+            end_date = django_timezone.make_aware(end_date)
+
+        return start_date.astimezone(pytz.UTC), end_date.astimezone(pytz.UTC)
+
+    def _get_local_range_bounds(self, days_offset: int = 0, duration_days: int = 1) -> tuple[datetime, datetime]:
+        """Get UTC boundaries for a range defined in the tenant's local timezone."""
+        from django.utils import timezone
+
+        user_tz = self.calendar_agent._get_user_timezone()
+        now_local = timezone.now().astimezone(user_tz)
+        start_local = (now_local + timedelta(days=days_offset)).replace(
+            hour=0, minute=0, second=0, microsecond=0
+        )
+        end_local = start_local + timedelta(days=duration_days)
+
+        return start_local.astimezone(pytz.UTC), end_local.astimezone(pytz.UTC)
+
+    def _list_events_from_database(
+        self,
+        start_utc: datetime,
+        end_utc: datetime,
+        warning: str | None = None,
+        error: str | None = None,
+    ) -> Dict[str, Any]:
+        """Fallback: list events from local CalendarEvent table."""
+        from tenancy.models import CalendarEvent
+        from django.utils import timezone as django_timezone
+
+        try:
+            if django_timezone.is_naive(start_utc):
+                start_utc = django_timezone.make_aware(start_utc)
+            if django_timezone.is_naive(end_utc):
+                end_utc = django_timezone.make_aware(end_utc)
+
+            events_qs = CalendarEvent.objects.for_tenant(self.tenant).filter(
+                start_at__lt=end_utc,
+                end_at__gt=start_utc,
+                status=CalendarEvent.STATUS_SCHEDULED,
+            ).order_by("start_at")
+
+            user_tz = self.calendar_agent._get_user_timezone()
+            events_list: List[Dict[str, Any]] = []
+
+            for event in events_qs:
+                start_local = event.start_at.astimezone(user_tz)
+                end_local = event.end_at.astimezone(user_tz)
+                events_list.append(
+                    {
+                        "id": str(event.id),
+                        "title": event.title or "Untitled",
+                        "description": event.description or "",
+                        "start_time": start_local.strftime("%Y-%m-%d %I:%M %p"),
+                        "end_time": end_local.strftime("%Y-%m-%d %I:%M %p"),
+                        "start_time_iso": event.start_at.isoformat(),
+                        "end_time_iso": event.end_at.isoformat(),
+                        "timezone": event.timezone or user_tz.zone,
+                        "attendees": [att.get("email") for att in (event.attendees or []) if att.get("email")],
+                        "status": event.status,
+                        "source": "database",
+                    }
+                )
+
+            result: Dict[str, Any] = {
+                "success": True,
+                "events": events_list,
+                "count": len(events_list),
+                "source": "database",
+            }
+
+            if warning:
+                result["warning"] = warning
+            if error:
+                result["error"] = error
+
+            return result
+        except Exception as exc:
+            logger.error(f"Database fallback for calendar events failed: {exc}", exc_info=True)
+            return {
+                "success": False,
+                "events": [],
+                "count": 0,
+                "source": "database",
+                "error": str(exc),
+            }
     
     @property
     def calendar_agent(self):
@@ -217,17 +315,11 @@ class CalendarTool(BaseTool):
         self._check_permission("list_events")
         
         from django.utils import timezone as django_timezone
-        from datetime import timedelta
         from tenancy.models import ServiceConnection
-        
-        # Set defaults
-        if start_date is None:
-            start_date = django_timezone.now()
-        if end_date is None:
-            end_date = start_date + timedelta(days=7)
-        
-        logger.info(f"Listing events from {start_date} to {end_date}")
-        
+
+        start_utc, end_utc = self._normalize_range_to_utc(start_date, end_date)
+        logger.info(f"Listing events from {start_utc} to {end_utc}")
+
         try:
             # Check if calendar is connected
             service_connection = ServiceConnection.objects.for_tenant(self.tenant).filter(
@@ -236,28 +328,26 @@ class CalendarTool(BaseTool):
             ).first()
             
             if not service_connection:
-                return {
-                    "success": False,
-                    "error": "calendar_not_connected",
-                    "message": "Google Calendar is not connected",
-                    "events": [],
-                }
+                return self._list_events_from_database(
+                    start_utc,
+                    end_utc,
+                    warning="Google Calendar is not connected. Showing locally stored events.",
+                )
             
             # Get calendar service
             if not self.calendar_agent.oauth_service:
-                return {
-                    "success": False,
-                    "error": "oauth_service_unavailable",
-                    "message": "OAuth service not available",
-                    "events": [],
-                }
+                return self._list_events_from_database(
+                    start_utc,
+                    end_utc,
+                    warning="Calendar OAuth service unavailable. Showing locally stored events.",
+                )
             
             calendar_service = self.calendar_agent.oauth_service.get_calendar_service(service_connection)
             calendar_id = self.calendar_agent._resolve_calendar_id(service_connection)
             
             # Format times for Google Calendar API (RFC3339)
-            time_min = start_date.strftime('%Y-%m-%dT%H:%M:%S') + 'Z'
-            time_max = end_date.strftime('%Y-%m-%dT%H:%M:%S') + 'Z'
+            time_min = start_utc.strftime('%Y-%m-%dT%H:%M:%SZ')
+            time_max = end_utc.strftime('%Y-%m-%dT%H:%M:%SZ')
             
             # Fetch events from Google Calendar
             events_result = calendar_service.events().list(
@@ -312,15 +402,17 @@ class CalendarTool(BaseTool):
                 "success": True,
                 "events": events_list,
                 "count": len(events_list),
+                "source": "google",
             }
             
         except Exception as e:
             logger.error(f"Error listing events from Google Calendar: {e}", exc_info=True)
-            return {
-                "success": False,
-                "error": str(e),
-                "events": [],
-            }
+            return self._list_events_from_database(
+                start_utc,
+                end_utc,
+                warning="Google Calendar request failed. Showing locally stored events.",
+                error=str(e),
+            )
     
     def list_today(self) -> Dict[str, Any]:
         """
@@ -333,13 +425,8 @@ class CalendarTool(BaseTool):
         
         logger.info("Listing today's events")
         
-        from django.utils import timezone
-        from datetime import timedelta
-        
-        today_start = timezone.now().replace(hour=0, minute=0, second=0, microsecond=0)
-        today_end = today_start + timedelta(days=1)
-        
-        return self.list_events(start_date=today_start, end_date=today_end)
+        start_utc, end_utc = self._get_local_range_bounds(days_offset=0, duration_days=1)
+        return self.list_events(start_date=start_utc, end_date=end_utc)
     
     def list_tomorrow(self) -> Dict[str, Any]:
         """
@@ -352,13 +439,8 @@ class CalendarTool(BaseTool):
         
         logger.info("Listing tomorrow's events")
         
-        from django.utils import timezone
-        from datetime import timedelta
-        
-        tomorrow_start = timezone.now().replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)
-        tomorrow_end = tomorrow_start + timedelta(days=1)
-        
-        return self.list_events(start_date=tomorrow_start, end_date=tomorrow_end)
+        start_utc, end_utc = self._get_local_range_bounds(days_offset=1, duration_days=1)
+        return self.list_events(start_date=start_utc, end_date=end_utc)
     
     def list_week(self) -> Dict[str, Any]:
         """
@@ -371,13 +453,8 @@ class CalendarTool(BaseTool):
         
         logger.info("Listing this week's events")
         
-        from django.utils import timezone
-        from datetime import timedelta
-        
-        week_start = timezone.now().replace(hour=0, minute=0, second=0, microsecond=0)
-        week_end = week_start + timedelta(days=7)
-        
-        return self.list_events(start_date=week_start, end_date=week_end)
+        start_utc, end_utc = self._get_local_range_bounds(days_offset=0, duration_days=7)
+        return self.list_events(start_date=start_utc, end_date=end_utc)
     
     def get_event_details(self, event_id: str) -> Dict[str, Any]:
         """

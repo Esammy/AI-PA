@@ -54,6 +54,12 @@ class PublicChatAgent(BaseAgent):
         }
         
         self._load_conversation()
+
+    def _get_current_time_context(self) -> str:
+        """Return human-readable current date/time in tenant timezone."""
+        user_tz = self.tenant.get_timezone()
+        now_local = timezone.now().astimezone(user_tz)
+        return f"{now_local.strftime('%A, %B %d, %Y at %I:%M %p %Z')} ({user_tz.zone})"
     
     def _load_conversation(self):
         """Load or create conversation."""
@@ -374,6 +380,7 @@ class PublicChatAgent(BaseAgent):
     def _build_system_prompt(self) -> str:
         """Build system prompt for public assistant."""
         boss_name = self.tenant.name or "the executive"
+        current_time_context = self._get_current_time_context()
         
         # Get agent configuration
         try:
@@ -412,6 +419,9 @@ class PublicChatAgent(BaseAgent):
             custom_instructions = f"\n\nAdditional Instructions:\n{config.custom_instructions}"
         
         system_prompt = f"""{persona_intro}
+
+            ⏰ CURRENT DATE & TIME CONTEXT:
+            - Local time for {boss_name}: {current_time_context}
 
             Your job is to help people book meetings with {boss_name}.
 
@@ -641,7 +651,10 @@ Remember: You should NOT ask for information that has already been provided in t
             for msg in conversation_history
         ])
         
-        extraction_prompt = f"""Analyze this conversation and extract meeting booking information.
+        current_time_context = self._get_current_time_context()
+        extraction_prompt = f"""Current local date/time: {current_time_context}
+
+Analyze this conversation and extract meeting booking information.
 
 Conversation:
 {conversation_text}

@@ -36,10 +36,13 @@ class SignUpView(APIView):
 
         # Create tenant first
         tenant_external_id = str(uuid.uuid4())
+        desired_slug = user_metadata.pop('desired_slug', None)
+        slug_source = desired_slug or user_metadata.get('company_name') or email.split('@')[0]
+        slug_value = Tenant.generate_unique_slug(slug_source)
         tenant = Tenant.objects.create(
             external_id=tenant_external_id,
             name=user_metadata.get('company_name', email.split('@')[0].title()),
-            slug=email.split('@')[0].lower().replace('.', '-')[:50],
+            slug=slug_value,
             primary_contact_email=email,
         )
 

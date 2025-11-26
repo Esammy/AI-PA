@@ -6,15 +6,20 @@ from __future__ import annotations
 import logging
 import uuid
 from datetime import datetime, timedelta, timezone as dt_timezone
+import re
 from typing import Any, Optional
 
 import pytz
+from django.conf import settings
+from django.core.exceptions import ValidationError
 from django.core.validators import RegexValidator
 from django.db import models
 from django.utils import timezone
 from encrypted_model_fields.fields import EncryptedCharField, EncryptedTextField
 
 from .validators import validate_timezone
+
+TENANT_SLUG_MAX_LENGTH = 63
 
 logger = logging.getLogger(__name__)
 
@@ -74,7 +79,7 @@ class Tenant(TimeStampedModel):
     )
     name = models.CharField(max_length=255)
     slug = models.SlugField(
-        max_length=64,
+        max_length=TENANT_SLUG_MAX_LENGTH,
         unique=True,
         validators=[RegexValidator(r"^[a-z0-9-]+$", "Slug must be lowercase alphanumeric or dashes.")],
     )
@@ -90,13 +95,15 @@ class Tenant(TimeStampedModel):
 
     objects = TenantAccountQuerySet.as_manager()
 
+    MAX_SLUG_LENGTH = TENANT_SLUG_MAX_LENGTH
+
     class Meta:
         db_table = "tenants"
         ordering = ("name",)
 
     def __str__(self) -> str:
         return self.name
-    
+
     def get_timezone(self) -> pytz.timezone:
         """
         Get pytz timezone object for this tenant.
@@ -125,6 +132,65 @@ class Tenant(TimeStampedModel):
             return tz.zone
         except (pytz.UnknownTimeZoneError, AttributeError, TypeError):
             return 'UTC'
+
+    def clean(self):
+        reserved = set(getattr(settings, 'RESERVED_SUBDOMAINS', []))
+        if self.slug in reserved:
+            raise ValidationError({'slug': f"Slug '{self.slug}' is reserved."})
+        if len(self.slug) > self.MAX_SLUG_LENGTH:
+            raise ValidationError({'slug': f"Slug must be <= {self.MAX_SLUG_LENGTH} characters."})
+        super().clean()
+
+    def save(self, *args, **kwargs):
+        self.full_clean()
+        return super().save(*args, **kwargs)
+
+    @classmethod
+    def _sanitize_slug(cls, raw_value: str) -> str:
+        value = (raw_value or '').lower()
+        value = re.sub(r'[^a-z0-9-]+', '-', value)
+        value = re.sub(r'-{2,}', '-', value)
+        value = value.strip('-')
+        return value[: cls.MAX_SLUG_LENGTH]
+
+    @classmethod
+    def generate_unique_slug(cls, desired_value: str) -> str:
+        reserved = set(getattr(settings, 'RESERVED_SUBDOMAINS', []))
+        base = cls._sanitize_slug(desired_value) or 'tenant'
+        slug = base
+        counter = 2
+
+        def is_taken(candidate: str) -> bool:
+            return cls.objects.filter(slug=candidate).exists()
+
+        while not slug or slug in reserved or is_taken(slug):
+            suffix = f"-{counter}"
+            trimmed_base = base[: cls.MAX_SLUG_LENGTH - len(suffix)]
+            slug = f"{trimmed_base}{suffix}".strip('-')
+            counter += 1
+        return slug
+
+    def _build_tenant_base_url(self) -> str:
+        domain = getattr(settings, 'PLATFORM_DOMAIN', '').lstrip('.')
+        scheme = getattr(settings, 'TENANT_DEFAULT_PROTOCOL', 'https')
+        port = getattr(settings, 'TENANT_SUBDOMAIN_PORT', '')
+        if not domain:
+            return ''
+        host = f"{self.slug}.{domain}"
+        base = f"{scheme}://{host}{port}"
+        return base.rstrip('/')
+
+    def get_booking_url(self) -> str:
+        base = self._build_tenant_base_url()
+        return f"{base}/" if base else ''
+
+    def get_boss_url(self) -> str:
+        base = self._build_tenant_base_url()
+        return f"{base}/boss/" if base else ''
+
+    def get_api_base_url(self) -> str:
+        base = self._build_tenant_base_url()
+        return f"{base}/api/" if base else ''
 
 
 class TenantAwareModel(TimeStampedModel):

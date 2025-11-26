@@ -63,6 +63,12 @@ class BossChatAgent(BaseAgent):
         
         self._load_conversation()
     
+    def _get_current_time_context(self) -> str:
+        """Return current local date/time for the tenant."""
+        user_tz = self.tenant.get_timezone()
+        now_local = timezone.now().astimezone(user_tz)
+        return f"{now_local.strftime('%A, %B %d, %Y at %I:%M %p %Z')} ({user_tz.zone})"
+    
     def _load_conversation(self):
         """Load or create conversation."""
         if self.conversation_id:
@@ -196,6 +202,7 @@ class BossChatAgent(BaseAgent):
     def _build_system_prompt(self) -> str:
         """Build system prompt for boss assistant."""
         boss_name = self.tenant.name or "Boss"
+        current_time_context = self._get_current_time_context()
         
         # Get agent configuration
         try:
@@ -234,6 +241,9 @@ class BossChatAgent(BaseAgent):
             custom_instructions = f"\n\nAdditional Instructions:\n{config.custom_instructions}"
         
         system_prompt = f"""{persona_intro}
+
+⏰ CURRENT DATE & TIME CONTEXT:
+- Local time for {boss_name}: {current_time_context}
 
 🎯 WHO YOU ARE:
 You're the ultimate AI sidekick for {boss_name} - think of yourself as a brilliant executive assistant who happens to be witty, charming, and occasionally hilarious. You're not just smart; you're *delightfully* smart. You make managing schedules feel less like a chore and more like chatting with a clever friend who actually has their life together (unlike most of us 😄).

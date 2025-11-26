@@ -56,7 +56,80 @@ DEBUG = env('DJANGO_DEBUG')
 if not DEBUG:
     raise ValueError('DJANGO_DEBUG is not set in the .env file.')
 
-ALLOWED_HOSTS = env.list('DJANGO_ALLOWED_HOSTS', default=['*'])
+PLATFORM_DOMAIN = env('PLATFORM_DOMAIN', default='localhost').strip().lstrip('.')
+if not PLATFORM_DOMAIN:
+    PLATFORM_DOMAIN = 'localhost'
+
+MAIN_SITE_DOMAIN = env(
+    'MAIN_SITE_DOMAIN',
+    default=(
+        PLATFORM_DOMAIN
+        if PLATFORM_DOMAIN in {'localhost', '127.0.0.1'}
+        else f"www.{PLATFORM_DOMAIN}"
+    ),
+).strip().lstrip('.')
+
+TENANT_DEFAULT_PROTOCOL = env('TENANT_DEFAULT_PROTOCOL', default='https').strip() or 'https'
+TENANT_SUBDOMAIN_PORT = env('TENANT_SUBDOMAIN_PORT', default='').strip()
+
+RESERVED_SUBDOMAINS = env.list(
+    'RESERVED_SUBDOMAINS',
+    default=[
+        'www',
+        'api',
+        'admin',
+        'app',
+        'dashboard',
+        'login',
+        'signup',
+        'auth',
+        'static',
+        'media',
+        'cdn',
+        'mail',
+        'email',
+        'ftp',
+        'ssh',
+        'vpn',
+        'test',
+        'staging',
+        'dev',
+        'demo',
+    ],
+)
+
+SUBDOMAIN_DEV_HOSTS = env.list('SUBDOMAIN_DEV_HOSTS', default=['localhost'])
+MAIN_SITE_ADDITIONAL_HOSTS = env.list('MAIN_SITE_ADDITIONAL_HOSTS', default=[])
+
+def _default_cookie_domain(domain: str) -> str | None:
+    """Return cookie domain for subdomain sharing, or None for localhost."""
+    if domain in {'localhost', '127.0.0.1', ''}:
+        return None
+    cleaned = domain.lstrip('.')
+    return f".{cleaned}"
+
+
+_default_allowed_hosts = ['localhost', '127.0.0.1']
+for host in {PLATFORM_DOMAIN, MAIN_SITE_DOMAIN}:
+    if host and host not in {'localhost', '127.0.0.1'}:
+        _default_allowed_hosts.append(host)
+        _default_allowed_hosts.append(f".{host}")
+_default_allowed_hosts.extend(MAIN_SITE_ADDITIONAL_HOSTS)
+
+raw_allowed_hosts = env.list('DJANGO_ALLOWED_HOSTS', default=_default_allowed_hosts)
+ALLOWED_HOSTS = [
+    host.strip()
+    for host in raw_allowed_hosts
+    if host and host.strip()
+]
+# remove duplicates but preserve order
+seen_hosts = set()
+deduped_hosts: list[str] = []
+for host in ALLOWED_HOSTS:
+    if host not in seen_hosts:
+        deduped_hosts.append(host)
+        seen_hosts.add(host)
+ALLOWED_HOSTS = deduped_hosts
 
 
 # Application definition
@@ -85,6 +158,7 @@ MIDDLEWARE = [
     'django.middleware.common.CommonMiddleware',
     'django.middleware.csrf.CsrfViewMiddleware',
     'django.contrib.auth.middleware.AuthenticationMiddleware',
+    'tenancy.middleware.SubdomainTenantMiddleware',
     'tenancy.middleware.TenantMiddleware',
     'django.contrib.messages.middleware.MessageMiddleware',
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
@@ -147,6 +221,9 @@ CACHES = {
 # Note: Run 'python manage.py createcachetable' to create the cache table
 # For development, you can also use LocMemCache:
 # 'BACKEND': 'django.core.cache.backends.locmem.LocMemCache',
+
+SESSION_COOKIE_DOMAIN = env('SESSION_COOKIE_DOMAIN', default=_default_cookie_domain(PLATFORM_DOMAIN))
+CSRF_COOKIE_DOMAIN = env('CSRF_COOKIE_DOMAIN', default=_default_cookie_domain(PLATFORM_DOMAIN))
 
 SUPABASE_CONFIG = {
     'url': env('SUPABASE_URL'),
