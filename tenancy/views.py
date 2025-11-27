@@ -1,15 +1,80 @@
 """
-Views for tenancy app - Agent Configuration.
+Views for tenancy app - Agent Configuration and Tenant Pages.
 """
 import pytz
+from django.conf import settings
+from django.shortcuts import render
+from django.views.generic import TemplateView
 from rest_framework import status
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
+from rest_framework.throttling import SimpleRateThrottle
 from rest_framework.views import APIView
 
-from .models import AgentConfig, CapabilityPolicy, ROLE_CHOICES, ROLE_BOSS_ASSISTANT, ROLE_PUBLIC_ASSISTANT
+from .models import AgentConfig, CapabilityPolicy, ROLE_CHOICES, ROLE_BOSS_ASSISTANT, ROLE_PUBLIC_ASSISTANT, Tenant
 from .serializers import AgentConfigSerializer, AgentConfigUpdateSerializer, CapabilityPolicySerializer
+from .mixins import TenantOwnerRequiredMixin
+from django.contrib.auth.decorators import login_required
+from django.utils.decorators import method_decorator
+
+
+class SlugCheckThrottle(SimpleRateThrottle):
+    """Throttle class dedicated to slug availability checks."""
+
+    scope = 'slug_check'
+
+    def get_cache_key(self, request, view):
+        ident = self.get_ident(request)
+        if not ident:
+            return None
+        return self.cache_format % {'scope': self.scope, 'ident': ident}
+
+
+class SlugAvailabilityView(APIView):
+    """
+    Public endpoint to determine if a tenant slug/subdomain is available.
+    """
+
+    authentication_classes: list = []
+    permission_classes: list = []
+    throttle_classes = [SlugCheckThrottle]
+
+    def get(self, request):
+        raw_slug = (request.query_params.get('slug') or request.query_params.get('desired_slug') or '').strip()
+        sanitized = Tenant.sanitize_slug(raw_slug)
+        platform_domain = getattr(settings, 'PLATFORM_DOMAIN', 'localhost').lstrip('.') or 'localhost'
+        reserved = set(getattr(settings, 'RESERVED_SUBDOMAINS', []))
+
+        if not sanitized:
+            return Response(
+                {
+                    'available': False,
+                    'slug': '',
+                    'message': 'Use lowercase letters, numbers, or single hyphens.',
+                    'suggestions': Tenant.suggest_alternative_slugs(raw_slug or 'tenant'),
+                    'domain': platform_domain,
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        is_reserved = sanitized in reserved
+        is_taken = Tenant.objects.filter(slug=sanitized).exists()
+        available = not is_reserved and not is_taken
+
+        data = {
+            'slug': sanitized,
+            'available': available,
+            'domain': platform_domain,
+        }
+
+        if available:
+            data['message'] = 'This subdomain is available.'
+            return Response(data, status=status.HTTP_200_OK)
+
+        data['message'] = 'This subdomain is reserved.' if is_reserved else 'This subdomain is already taken.'
+        data['suggestions'] = Tenant.suggest_alternative_slugs(sanitized)
+        return Response(data, status=status.HTTP_200_OK)
 
 
 class AgentConfigView(APIView):
@@ -452,3 +517,215 @@ def tenant_timezone(request):
         'timezone_name': tenant.get_timezone_string(),
         'message': 'Timezone updated successfully',
     })
+
+
+# ============================================================================
+# Phase 2: Tenant Subdomain Pages (Placeholder Views)
+# ============================================================================
+
+class PublicBookingPageView(TemplateView):
+    """
+    Public booking page for tenant subdomains.
+    
+    URL: https://{tenant-slug}.yourplatform.com/
+    Purpose: Chat interface for visitors to book meetings
+    
+    Phase 3: Full UI implementation with modern chat interface.
+    """
+    template_name = 'tenancy/public_booking_page.html'
+    
+    def dispatch(self, request, *args, **kwargs):
+        """Check that this is accessed on a tenant subdomain."""
+        tenant = getattr(request, 'tenant', None)
+        if not tenant:
+            from django.http import Http404
+            raise Http404("Booking page not found.")
+        return super().dispatch(request, *args, **kwargs)
+    
+    def get_context_data(self, **kwargs):
+        """Provide context data for the booking page template."""
+        context = super().get_context_data(**kwargs)
+        tenant = getattr(self.request, 'tenant', None)
+        
+        # Tenant check already done in dispatch, but double-check for safety
+        if not tenant:
+            context['error'] = 'Tenant not found'
+            return context
+        
+        # Build full booking URL for sharing (pass request to get correct protocol/port)
+        booking_url = tenant.get_booking_url(self.request) or f"https://{tenant.slug}.yourplatform.com/"
+        
+        context.update({
+            'tenant': tenant,
+            'tenant_name': tenant.name,
+            'tenant_slug': tenant.slug,
+            'api_endpoint': '/api/chat/public/',
+            'page_title': f'Book a meeting with {tenant.name}',
+            'page_description': f'Schedule a meeting with {tenant.name} using AI assistant',
+            'booking_page_title': f'Book with {tenant.name}',
+            'booking_url': booking_url,
+        })
+        return context
+
+
+class BossChatPageView(TemplateView):
+    """
+    Boss chat page for tenant subdomains.
+    
+    URL: https://{tenant-slug}.yourplatform.com/boss/
+    Purpose: Chat interface for the tenant owner to manage their calendar
+    
+    Phase 5: Authentication is handled client-side via JWT token in localStorage.
+    The API endpoint (BossChatView) enforces authentication server-side.
+    """
+    template_name = 'tenancy/boss_chat_page.html'
+    
+    def dispatch(self, request, *args, **kwargs):
+        """Check that this is accessed on a tenant subdomain."""
+        tenant = getattr(request, 'tenant', None)
+        if not tenant:
+            from django.http import Http404
+            raise Http404("Boss chat page not found.")
+        
+        # Note: We don't require authentication here because the token is in localStorage
+        # The API endpoint (BossChatView) will enforce authentication
+        # This allows the page to load, then JavaScript will use the token for API calls
+        
+        return super().dispatch(request, *args, **kwargs)
+    
+    def get_context_data(self, **kwargs):
+        """Provide context data for the boss chat page template."""
+        context = super().get_context_data(**kwargs)
+        tenant = getattr(self.request, 'tenant', None)
+        user = getattr(self.request, 'user', None)
+        tenant_user = getattr(self.request, 'tenant_user', None)
+        
+        # Tenant and user are already validated by TenantOwnerRequiredMixin
+        if not tenant:
+            context['error'] = 'Tenant not found'
+            return context
+        
+        # Get user info from tenant_user or user object
+        user_email = None
+        user_name = None
+        auth_token = None
+        
+        if tenant_user:
+            user_email = tenant_user.email
+            user_name = tenant_user.full_name or tenant_user.email
+        elif user:
+            # Fallback to user object
+            if hasattr(user, 'email'):
+                user_email = user.email
+            if hasattr(user, 'get_full_name'):
+                user_name = user.get_full_name() or user_email
+            elif hasattr(user, 'claims'):
+                # SupabaseUser
+                user_email = user.claims.get('email') or user.claims.get('user_metadata', {}).get('email')
+                user_name = user.claims.get('name') or user.claims.get('user_metadata', {}).get('full_name') or user_email
+        
+        # Get JWT token from Authorization header if present
+        auth_header = self.request.META.get('HTTP_AUTHORIZATION', '')
+        if auth_header.startswith('Bearer '):
+            auth_token = auth_header.split(' ', 1)[1]
+        elif hasattr(user, 'claims'):
+            # For SupabaseUser, we'd need to get the token from the request
+            # This is typically handled client-side, so we'll leave it as None
+            # The client should send the token in the Authorization header
+            pass
+        
+        context.update({
+            'tenant': tenant,
+            'user': user,
+            'tenant_user': tenant_user,
+            'tenant_name': tenant.name,
+            'user_email': user_email,
+            'user_name': user_name or 'User',
+            'api_endpoint': '/api/chat/boss/',
+            'auth_token': auth_token,
+            'page_title': f'Manage Your Calendar - {tenant.name}',
+            'page_description': f'AI-powered calendar management for {tenant.name}',
+        })
+        return context
+
+
+# ============================================================================
+# Phase 6: User Dashboard
+# ============================================================================
+
+class DashboardView(TemplateView):
+    """
+    User dashboard showing tenant links and API endpoints.
+    
+    URL: /dashboard/ (on main site or tenant subdomain)
+    Purpose: Show user their booking page, boss chat, and API endpoints
+    
+    Phase 6: Works on both main site and tenant subdomains.
+    On tenant subdomain: Shows tenant-specific links
+    On main site: User should access via their tenant subdomain
+    """
+    template_name = 'tenancy/dashboard.html'
+    
+    def dispatch(self, request, *args, **kwargs):
+        """Check that tenant exists if on subdomain."""
+        tenant = getattr(request, 'tenant', None)
+        
+        # If on tenant subdomain, ensure tenant exists
+        # On main site, we can still show dashboard (user might need to log in)
+        if not tenant:
+            # Check if we're on a subdomain (not main site)
+            host = request.get_host().split(':')[0]  # Remove port
+            if host and '.' in host and host not in {'localhost', '127.0.0.1', 'www'}:
+                from django.http import Http404
+                raise Http404("Dashboard not found.")
+        
+        return super().dispatch(request, *args, **kwargs)
+    
+    def get_context_data(self, **kwargs):
+        """Provide context data for the dashboard template."""
+        context = super().get_context_data(**kwargs)
+        tenant = getattr(self.request, 'tenant', None)
+        user = getattr(self.request, 'user', None)
+        
+        # If no tenant, show message to access via subdomain
+        if not tenant:
+            context.update({
+                'error': 'Please access dashboard via your tenant subdomain',
+                'tenant_name': 'Your Platform',
+                'user_name': 'User',
+                'booking_url': '',
+                'boss_chat_url': '',
+                'public_api_endpoint': '',
+                'boss_api_endpoint': '',
+                'page_title': 'Dashboard',
+            })
+            return context
+        
+        # Get user info (if available, but not required)
+        user_email = None
+        user_name = None
+        if user:
+            if hasattr(user, 'email'):
+                user_email = user.email
+            if hasattr(user, 'claims'):
+                user_email = user.claims.get('email') or user.claims.get('user_metadata', {}).get('email')
+                user_name = user.claims.get('name') or user.claims.get('user_metadata', {}).get('full_name') or user_email
+        
+        # Generate all tenant URLs (pass request to get correct protocol/port)
+        booking_url = tenant.get_booking_url(self.request)
+        boss_chat_url = tenant.get_boss_url(self.request)
+        api_base_url = tenant.get_api_base_url(self.request)
+        
+        context.update({
+            'tenant': tenant,
+            'tenant_name': tenant.name,
+            'tenant_slug': tenant.slug,
+            'user_email': user_email,
+            'user_name': user_name or tenant.name or 'User',
+            'booking_url': booking_url,
+            'boss_chat_url': boss_chat_url,
+            'public_api_endpoint': f'{api_base_url}chat/public/',
+            'boss_api_endpoint': f'{api_base_url}chat/boss/',
+            'page_title': f'Dashboard - {tenant.name}',
+        })
+        return context

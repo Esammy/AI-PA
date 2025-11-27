@@ -10,9 +10,14 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 from django.core.cache import cache
 from django.utils import timezone
+from django.views.decorators.csrf import csrf_exempt
+from django.utils.decorators import method_decorator
 import logging
 
 from .coordinators import PublicCoordinator, BossCoordinator
+from tenancy.mixins import TenantOwnerRequiredMixin
+from tenancy.models import TenantUser
+from core.authentication import SupabaseJWTAuthentication
 
 logger = logging.getLogger(__name__)
 
@@ -23,11 +28,21 @@ class PublicChatView(APIView):
     
     Uses PublicCoordinator for intelligent routing to PublicChatAgent.
     
-    POST /api/v1/agents/chat/public/
+    POST /api/v1/agents/chat/public/ or /api/chat/public/
     Body: { "message": "...", "conversation_id": "optional-uuid" }
     
     Flow: Request → PublicCoordinator → PublicChatAgent → Tools → Response
+    
+    Note: CSRF exempted since this is a public endpoint (no authentication required).
     """
+    # Exempt from CSRF for public endpoint
+    authentication_classes = []
+    permission_classes = []
+
+    @method_decorator(csrf_exempt)
+    def dispatch(self, *args, **kwargs):
+        """Exempt from CSRF checks."""
+        return super().dispatch(*args, **kwargs)
 
     def _get_client_ip(self, request):
         """Extract client IP for rate limiting."""
@@ -125,41 +140,39 @@ class PublicChatView(APIView):
             )
 
 
-class BossChatView(APIView):
+class BossChatView(TenantOwnerRequiredMixin, APIView):
     """
     Boss chat endpoint (full-capability assistant) - NEW ARCHITECTURE.
     
     Uses BossCoordinator for intelligent routing to BossChatAgent.
     
-    POST /api/v1/agents/chat/boss/
+    POST /api/v1/agents/chat/boss/ or /api/chat/boss/
     Body: { "message": "...", "conversation_id": "optional-uuid" }
     
     Flow: Request → BossCoordinator → BossChatAgent → Tools → Response
     
-    Note: Add stricter permissions when auth middleware is wired (Supabase JWT).
+    Phase 5: Requires authentication and tenant ownership.
     """
+    # Phase 5: Require authentication
+    authentication_classes = [SupabaseJWTAuthentication]
+    permission_classes = []  # Permission handled by TenantOwnerRequiredMixin
+    
+    # Allow owner and admin roles
+    allowed_roles = [TenantUser.ROLE_OWNER, TenantUser.ROLE_ADMIN]
+
+    @method_decorator(csrf_exempt)
+    def dispatch(self, *args, **kwargs):
+        """Exempt from CSRF checks (handled by JWT auth)."""
+        return super().dispatch(*args, **kwargs)
 
     def post(self, request):
         """Handle boss chat message with coordinator routing."""
-        # Get tenant
+        # Tenant and user are already validated by TenantOwnerRequiredMixin
         tenant = getattr(request, 'tenant', None)
         if not tenant:
-            tenant_id = getattr(request, 'tenant_id', None)
-            if tenant_id:
-                from tenancy.models import Tenant
-                try:
-                    tenant = Tenant.objects.by_external_id(tenant_id).get()
-                    request.tenant = tenant
-                except Tenant.DoesNotExist:
-                    return Response(
-                        {'error': 'Tenant not found'}, 
-                        status=status.HTTP_404_NOT_FOUND
-                    )
-
-        if not tenant:
             return Response(
-                {'error': 'Tenant not available. Ensure you are authenticated.'}, 
-                status=status.HTTP_401_UNAUTHORIZED
+                {'error': 'Tenant not available'}, 
+                status=status.HTTP_404_NOT_FOUND
             )
 
         # Validate input

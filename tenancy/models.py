@@ -146,17 +146,21 @@ class Tenant(TimeStampedModel):
         return super().save(*args, **kwargs)
 
     @classmethod
-    def _sanitize_slug(cls, raw_value: str) -> str:
+    def sanitize_slug(cls, raw_value: str) -> str:
+        """Normalize raw slug input to lowercase kebab-case within allowed length."""
         value = (raw_value or '').lower()
         value = re.sub(r'[^a-z0-9-]+', '-', value)
         value = re.sub(r'-{2,}', '-', value)
         value = value.strip('-')
         return value[: cls.MAX_SLUG_LENGTH]
 
+    # Backwards compatibility for older references
+    _sanitize_slug = sanitize_slug
+
     @classmethod
     def generate_unique_slug(cls, desired_value: str) -> str:
         reserved = set(getattr(settings, 'RESERVED_SUBDOMAINS', []))
-        base = cls._sanitize_slug(desired_value) or 'tenant'
+        base = cls.sanitize_slug(desired_value) or 'tenant'
         slug = base
         counter = 2
 
@@ -170,26 +174,88 @@ class Tenant(TimeStampedModel):
             counter += 1
         return slug
 
-    def _build_tenant_base_url(self) -> str:
+    @classmethod
+    def suggest_alternative_slugs(cls, desired_value: str, limit: int = 3) -> list[str]:
+        """
+        Provide alternative slug suggestions without creating records.
+        Ensures each suggestion is unique, non-reserved, and available.
+        """
+        suggestions: list[str] = []
+        base = cls.sanitize_slug(desired_value) or 'tenant'
+        reserved = set(getattr(settings, 'RESERVED_SUBDOMAINS', []))
+
+        def is_available(candidate: str) -> bool:
+            return bool(candidate) and candidate not in reserved and not cls.objects.filter(slug=candidate).exists()
+
+        # Suggest the base slug if it is available
+        if is_available(base):
+            suggestions.append(base)
+
+        counter = 2
+        while len(suggestions) < limit:
+            suffix = f"-{counter}"
+            trimmed_base = base[: cls.MAX_SLUG_LENGTH - len(suffix)]
+            candidate = f"{trimmed_base}{suffix}".strip('-')
+            if is_available(candidate):
+                suggestions.append(candidate)
+            counter += 1
+
+        # Fallback to ensure we always return something
+        if not suggestions:
+            suggestions.append(cls.generate_unique_slug(base))
+
+        return suggestions[:limit]
+
+    def _build_tenant_base_url(self, request=None) -> str:
+        """
+        Build the base URL for this tenant's subdomain.
+        
+        Args:
+            request: Optional HttpRequest to detect current protocol and port
+        """
         domain = getattr(settings, 'PLATFORM_DOMAIN', '').lstrip('.')
-        scheme = getattr(settings, 'TENANT_DEFAULT_PROTOCOL', 'https')
-        port = getattr(settings, 'TENANT_SUBDOMAIN_PORT', '')
         if not domain:
             return ''
+        
+        # Detect protocol and port from request if available
+        if request:
+            scheme = 'https' if request.is_secure() else 'http'
+            # Get port from request
+            host_header = request.get_host()
+            if ':' in host_header:
+                _, port = host_header.rsplit(':', 1)
+                port_str = f":{port}" if port and port not in ('80', '443') else ''
+            else:
+                port_str = ''
+        else:
+            # Fall back to settings
+            scheme = getattr(settings, 'TENANT_DEFAULT_PROTOCOL', 'https').strip() or 'https'
+            port = getattr(settings, 'TENANT_SUBDOMAIN_PORT', '').strip()
+            port_str = port if port else ''
+            
+            # In development (localhost), use http and port 8000
+            if domain in {'localhost', '127.0.0.1'}:
+                scheme = 'http'
+                if not port_str:
+                    port_str = ':8000'
+        
         host = f"{self.slug}.{domain}"
-        base = f"{scheme}://{host}{port}"
+        base = f"{scheme}://{host}{port_str}"
         return base.rstrip('/')
-
-    def get_booking_url(self) -> str:
-        base = self._build_tenant_base_url()
+    
+    def get_booking_url(self, request=None) -> str:
+        """Get the public booking page URL for this tenant."""
+        base = self._build_tenant_base_url(request)
         return f"{base}/" if base else ''
-
-    def get_boss_url(self) -> str:
-        base = self._build_tenant_base_url()
+    
+    def get_boss_url(self, request=None) -> str:
+        """Get the boss chat page URL for this tenant."""
+        base = self._build_tenant_base_url(request)
         return f"{base}/boss/" if base else ''
-
-    def get_api_base_url(self) -> str:
-        base = self._build_tenant_base_url()
+    
+    def get_api_base_url(self, request=None) -> str:
+        """Get the API base URL for this tenant."""
+        base = self._build_tenant_base_url(request)
         return f"{base}/api/" if base else ''
 
 

@@ -1,0 +1,161 @@
+{% load static %}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>AI-PA | Your Personal Executive Assistant</title>
+    <meta name="description" content="AI-PA provides a public booking interface for your clients and a private boss interface for you to manage your schedule via chat.">
+    <link rel="stylesheet" href="{% static 'marketing/css/style.css' %}">
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;700&display=swap" rel="stylesheet">
+</head>
+<body>
+
+    <nav class="navbar container">
+        <div class="logo">AI-PA.</div>
+        <div class="nav-links">
+            <a href="{{ login_url }}" class="nav-item">Log In</a>
+            <a href="{{ signup_url }}" class="btn btn-primary sm">Get Started</a>
+        </div>
+    </nav>
+
+    <header class="hero-section container">
+        <div class="hero-content">
+            <h1>The Executive Assistant that lives in your chat.</h1>
+            <p class="subhead">Stop playing email tag. You get a public link for others to book meetings, and a private AI chat boss to manage your schedule.</p>
+            
+            <div class="slug-claimer" id="claim">
+                <div class="input-group">
+                    <span class="prefix">{{ platform_domain }}/</span>
+                    <input type="text" id="slug-input" placeholder="your-name" autocomplete="off">
+                    <button id="check-slug-btn" class="btn btn-primary">Check Availability</button>
+                </div>
+                <div id="slug-feedback" class="feedback-text"></div>
+                <div id="slug-suggestions" class="slug-suggestions"></div>
+            </div>
+        </div>
+
+        <div class="hero-visual">
+            <div id="hero-animation-container">
+                <div class="phone-mockup public-side">
+                    <div class="phone-header">Booking with John Doe</div>
+                    <div class="chat-screen" id="chat-public">
+                        </div>
+                    <div class="phone-input-area">Type a message...</div>
+                </div>
+
+                <div class="connection-pulse">
+                    <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" class="w-6 h-6">
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M13.5 4.5L21 12m0 0l-7.5 7.5M21 12H3" />
+                      </svg>
+                </div>
+
+                <div class="phone-mockup boss-side">
+                    <div class="phone-header">Boss Chat (Private)</div>
+                    <div class="chat-screen dark-mode" id="chat-boss">
+                        </div>
+                    <div class="phone-input-area dark-mode">Ask about your schedule...</div>
+                </div>
+            </div>
+        </div>
+    </header>
+
+    <section class="section bg-light">
+        <div class="container">
+            <h2 class="section-title text-center">Two Sides. One Brain.</h2>
+            <div class="steps-grid">
+                <div class="step-card">
+                    <div class="step-icon">1</div>
+                    <h3>Claim Your URL</h3>
+                    <p>Secure your unique `johndoe.platform.com` subdomain instantly.</p>
+                </div>
+                <div class="step-card">
+                    <div class="step-icon">2</div>
+                    <h3>They Book (Public)</h3>
+                    <p>Share your link. The AI negotiates times based on rules you set, 24/7.</p>
+                </div>
+                <div class="step-card">
+                    <div class="step-icon">3</div>
+                    <h3>You Boss (Private)</h3>
+                    <p>Use your private chat to prepare for meetings, block time, or query your calendar.</p>
+                </div>
+            </div>
+        </div>
+    </section>
+
+    <section class="section container split-feature">
+        <div class="feature-text">
+            <h2>Be prepared before you meet.</h2>
+            <p>Your current calendar just shows you *when*. Your AI assistant tells you *who* and *why*.</p>
+            <ul class="feature-list">
+                <li><strong>Contextual Briefings:</strong> "Who is Sarah?" The AI pulls external data to prep you.</li>
+                <li><strong>Natural Language Queries:</strong> "Am I free for a long lunch on Friday?"</li>
+                <li><strong>Instant Actions:</strong> "Block the next 2 hours for deep work."</li>
+            </ul>
+            <a href="#" class="btn btn-secondary mt-4">Explore Boss Features</a>
+        </div>
+        <div class="feature-image">
+            <div class="desktop-mockup placeholder-image">
+                 
+            </div>
+        </div>
+    </section>
+
+    <section class="section bg-dark text-white api-section">
+        <div class="container split-feature reverse">
+            <div class="feature-text">
+                <h2>Headless Booking API for Developers.</h2>
+                <p>Don't want to use our UI? No problem. Integrate the scheduling brain directly into your own platform or workflow.</p>
+                <div class="code-block">
+                    <pre>POST /api/chat/boss/
+Authorization: Bearer your_token
+{
+  "message": "Clear my Tuesday afternoon."
+}</pre>
+                </div>
+                <a href="/docs" class="btn btn-primary-outline mt-4">View API Docs</a>
+            </div>
+        </div>
+    </section>
+
+    <section class="section text-center container">
+        <h2>Stop emailing. Start bossing.</h2>
+        <p class="subhead mb-4">Join the waitlist and secure your preferred subdomain today.</p>
+        <a href="#claim" class="btn btn-primary lg">Claim Your Slug Now</a>
+    </section>
+
+    <footer class="footer bg-light">
+        <div class="container footer-content">
+            <div class="footer-col">
+                <h3>AI-PA.</h3>
+                <p>The dual-interface scheduling assistant.</p>
+            </div>
+            <div class="footer-col">
+                <h4>Product</h4>
+                <a href="#">Features</a>
+                <a href="#">Pricing</a>
+                <a href="#">API</a>
+            </div>
+            <div class="footer-col">
+                <h4>Company</h4>
+                <a href="#">About</a>
+                <a href="#">Contact</a>
+                <a href="#">Privacy</a>
+            </div>
+        </div>
+        <div class="container copyright">
+            © 2025 AI Personal Assistant Platform. All rights reserved.
+        </div>
+    </footer>
+
+    <script>
+        window.LANDING_CONFIG = {
+            slugCheckEndpoint: "{{ slug_check_url|escapejs }}",
+            signupUrl: "{{ signup_url|escapejs }}",
+            loginUrl: "{{ login_url|escapejs }}",
+            platformDomain: "{{ platform_domain|escapejs }}"
+        };
+    </script>
+    <script src="{% static 'marketing/js/main.js' %}"></script>
+</body>
+</html>

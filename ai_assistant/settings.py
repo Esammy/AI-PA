@@ -143,6 +143,7 @@ INSTALLED_APPS = [
     'agents',
     'services',
     'tools',
+    'marketing',
 
     'django.contrib.admin',
     'django.contrib.auth',
@@ -205,6 +206,9 @@ REST_FRAMEWORK = {
     'DEFAULT_PERMISSION_CLASSES': (
         'rest_framework.permissions.IsAuthenticated',
     ),
+    'DEFAULT_THROTTLE_RATES': {
+        'slug_check': env('SLUG_CHECK_RATE', default='30/min'),
+    },
 }
 
 CACHES = {

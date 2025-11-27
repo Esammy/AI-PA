@@ -1,0 +1,811 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>{% if tenant_name %}Sign Up - {{ tenant_name }}{% else %}Sign Up{% endif %}</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        :root {
+            --primary-gradient: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            --bg-gradient: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            --text-primary: #1a1a1a;
+            --text-secondary: #6b7280;
+            --border-color: #e5e7eb;
+            --error-color: #ef4444;
+            --success-color: #10b981;
+            --shadow-md: 0 4px 6px -1px rgba(0, 0, 0, 0.1), 0 2px 4px -1px rgba(0, 0, 0, 0.06);
+            --shadow-lg: 0 10px 15px -3px rgba(0, 0, 0, 0.1), 0 4px 6px -2px rgba(0, 0, 0, 0.05);
+        }
+
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Roboto', 'Oxygen', 'Ubuntu', 'Cantarell', 'Fira Sans', 'Droid Sans', 'Helvetica Neue', sans-serif;
+            background: var(--bg-gradient);
+            min-height: 100vh;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            padding: 20px;
+            -webkit-font-smoothing: antialiased;
+            -moz-osx-font-smoothing: grayscale;
+        }
+
+        .auth-container {
+            width: 100%;
+            max-width: 420px;
+            background: white;
+            border-radius: 24px;
+            box-shadow: var(--shadow-lg);
+            padding: 40px;
+            animation: slideUp 0.4s ease-out;
+        }
+
+        @keyframes slideUp {
+            from {
+                opacity: 0;
+                transform: translateY(20px);
+            }
+            to {
+                opacity: 1;
+                transform: translateY(0);
+            }
+        }
+
+        .auth-header {
+            text-align: center;
+            margin-bottom: 32px;
+        }
+
+        .auth-header h1 {
+            font-size: 1.875rem;
+            font-weight: 700;
+            color: var(--text-primary);
+            margin-bottom: 8px;
+            letter-spacing: -0.02em;
+        }
+
+        .auth-header p {
+            color: var(--text-secondary);
+            font-size: 0.9375rem;
+        }
+
+        .form-group {
+            margin-bottom: 20px;
+        }
+
+        .form-label {
+            display: block;
+            font-size: 0.875rem;
+            font-weight: 500;
+            color: var(--text-primary);
+            margin-bottom: 8px;
+        }
+
+        .form-input {
+            width: 100%;
+            padding: 12px 16px;
+            border: 2px solid var(--border-color);
+            border-radius: 12px;
+            font-size: 0.9375rem;
+            font-family: inherit;
+            transition: all 0.2s ease;
+            background: #f9fafb;
+        }
+
+        .form-input:focus {
+            outline: none;
+            border-color: #667eea;
+            background: white;
+            box-shadow: 0 0 0 3px rgba(102, 126, 234, 0.1);
+        }
+
+        .form-input::placeholder {
+            color: #9ca3af;
+        }
+
+        .password-requirements {
+            font-size: 0.75rem;
+            color: var(--text-secondary);
+            margin-top: 4px;
+        }
+
+        .error-message {
+            background: #fef2f2;
+            color: var(--error-color);
+            padding: 12px 16px;
+            border-radius: 12px;
+            border: 1px solid #fecaca;
+            margin-bottom: 20px;
+            font-size: 0.875rem;
+            display: none;
+        }
+
+        .error-message.show {
+            display: block;
+        }
+
+        .success-message {
+            background: #f0fdf4;
+            color: var(--success-color);
+            padding: 12px 16px;
+            border-radius: 12px;
+            border: 1px solid #bbf7d0;
+            margin-bottom: 20px;
+            font-size: 0.875rem;
+            display: none;
+        }
+
+        .success-message.show {
+            display: block;
+        }
+
+        .submit-button {
+            width: 100%;
+            padding: 14px;
+            background: var(--primary-gradient);
+            color: white;
+            border: none;
+            border-radius: 12px;
+            font-size: 1rem;
+            font-weight: 600;
+            cursor: pointer;
+            transition: all 0.2s ease;
+            box-shadow: var(--shadow-md);
+            margin-top: 8px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            gap: 8px;
+        }
+
+        .submit-button:hover:not(:disabled) {
+            transform: translateY(-2px);
+            box-shadow: var(--shadow-lg);
+        }
+
+        .submit-button:disabled {
+            opacity: 0.6;
+            cursor: not-allowed;
+        }
+
+        .submit-button .spinner {
+            width: 18px;
+            height: 18px;
+            border: 2px solid rgba(255, 255, 255, 0.3);
+            border-top-color: white;
+            border-radius: 50%;
+            animation: spin 0.8s linear infinite;
+        }
+
+        @keyframes spin {
+            to {
+                transform: rotate(360deg);
+            }
+        }
+
+        .auth-footer {
+            text-align: center;
+            margin-top: 24px;
+            padding-top: 24px;
+            border-top: 1px solid var(--border-color);
+        }
+
+        .auth-footer p {
+            color: var(--text-secondary);
+            font-size: 0.875rem;
+        }
+
+        .auth-footer a {
+            color: #667eea;
+            text-decoration: none;
+            font-weight: 500;
+        }
+
+        .auth-footer a:hover {
+            text-decoration: underline;
+        }
+
+        .password-toggle {
+            position: relative;
+        }
+
+        .password-toggle-btn {
+            position: absolute;
+            right: 12px;
+            top: 50%;
+            transform: translateY(-50%);
+            background: none;
+            border: none;
+            color: var(--text-secondary);
+            cursor: pointer;
+            font-size: 0.875rem;
+            padding: 4px 8px;
+        }
+
+        .password-toggle-btn:hover {
+            color: var(--text-primary);
+        }
+
+        .info-text {
+            font-size: 0.8125rem;
+            color: var(--text-secondary);
+            margin-top: 6px;
+        }
+
+        .slug-input-wrapper {
+            display: flex;
+            align-items: center;
+            gap: 12px;
+        }
+
+        .slug-status {
+            font-size: 0.8125rem;
+            font-weight: 600;
+            padding: 6px 10px;
+            border-radius: 999px;
+            background: #f3f4f6;
+            color: var(--text-secondary);
+            text-transform: uppercase;
+        }
+
+        .slug-status.available {
+            background: #d1fae5;
+            color: var(--success-color);
+        }
+
+        .slug-status.unavailable {
+            background: #fee2e2;
+            color: var(--error-color);
+        }
+
+        .slug-status.pending {
+            background: #fef3c7;
+            color: #b45309;
+        }
+
+        .slug-preview {
+            font-size: 0.875rem;
+            color: var(--text-primary);
+            margin-top: 8px;
+            font-weight: 500;
+        }
+
+        .slug-suggestions {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 8px;
+            margin-top: 12px;
+        }
+
+        .slug-chip {
+            padding: 6px 14px;
+            border-radius: 999px;
+            border: 1px solid #c7d2fe;
+            background: #eef2ff;
+            color: #4338ca;
+            font-size: 0.8125rem;
+            font-weight: 600;
+            cursor: pointer;
+            transition: background 0.2s ease, color 0.2s ease;
+        }
+
+        .slug-chip:hover {
+            background: #c7d2fe;
+            color: #312e81;
+        }
+
+        .success-link {
+            margin-top: 8px;
+            font-size: 0.875rem;
+        }
+
+        .success-link a {
+            color: #2563eb;
+            font-weight: 600;
+            text-decoration: none;
+        }
+
+        .success-link a:hover {
+            text-decoration: underline;
+        }
+
+        @media (max-width: 480px) {
+            .auth-container {
+                padding: 24px;
+            }
+
+            .auth-header h1 {
+                font-size: 1.5rem;
+            }
+        }
+    </style>
+</head>
+<body>
+    <div class="auth-container">
+        <div class="auth-header">
+            <h1>Create Account</h1>
+            <p>{% if tenant_name %}Join {{ tenant_name }}{% else %}Get started with your free account{% endif %}</p>
+        </div>
+
+        <div id="errorMessage" class="error-message"></div>
+        <div id="successMessage" class="success-message"></div>
+
+        <form id="signupForm">
+            <div class="form-group">
+                <label class="form-label" for="email">Email</label>
+                <input
+                    type="email"
+                    id="email"
+                    name="email"
+                    class="form-input"
+                    placeholder="you@example.com"
+                    required
+                    autocomplete="email"
+                />
+            </div>
+
+            <div class="form-group">
+                <label class="form-label" for="password">Password</label>
+                <div class="password-toggle">
+                    <input
+                        type="password"
+                        id="password"
+                        name="password"
+                        class="form-input"
+                        placeholder="Create a password"
+                        required
+                        autocomplete="new-password"
+                        minlength="6"
+                    />
+                    <button type="button" class="password-toggle-btn" onclick="togglePassword()">Show</button>
+                </div>
+                <div class="password-requirements">Must be at least 6 characters</div>
+            </div>
+
+            <div class="form-group">
+                <label class="form-label" for="fullName">Full Name (Optional)</label>
+                <input
+                    type="text"
+                    id="fullName"
+                    name="fullName"
+                    class="form-input"
+                    placeholder="John Doe"
+                    autocomplete="name"
+                />
+            </div>
+
+            <div class="form-group">
+                <label class="form-label" for="companyName">Company or Workspace Name (Optional)</label>
+                <input
+                    type="text"
+                    id="companyName"
+                    name="companyName"
+                    class="form-input"
+                    placeholder="Acme Studios"
+                    autocomplete="organization"
+                />
+                <p class="info-text">We use this to personalize your workspace and booking links.</p>
+            </div>
+
+            <div class="form-group">
+                <label class="form-label" for="desiredSlug">Choose your subdomain</label>
+                <div class="slug-input-wrapper">
+                    <input
+                        type="text"
+                        id="desiredSlug"
+                        name="desiredSlug"
+                        class="form-input"
+                        placeholder="acme"
+                        required
+                        pattern="[a-z0-9-]+"
+                        maxlength="{{ max_slug_length|default:63 }}"
+                        autocomplete="off"
+                    inputmode="text"
+                    />
+                    <span class="slug-status pending" id="slugStatus">Required</span>
+                </div>
+                <p class="slug-preview">
+                    Your booking page: https://<span id="slugPreviewValue">your-name</span>.{{ platform_domain }}/
+                </p>
+                <p class="info-text" id="slugHelperText">Use lowercase letters, numbers, and hyphens only.</p>
+                <div class="slug-suggestions" id="slugSuggestions" style="display: none;"></div>
+            </div>
+
+            <button type="submit" class="submit-button" id="submitButton">
+                <span id="submitText">Create Account</span>
+                <span id="submitSpinner" class="spinner" style="display: none;"></span>
+            </button>
+        </form>
+
+        <div class="auth-footer">
+            <p>Already have an account? <a href="/login/">Sign in</a></p>
+        </div>
+    </div>
+
+    <script>
+        const API_ENDPOINT = '{{ api_endpoint }}';
+        const LOGIN_URL = '{{ login_url }}';
+        const SLUG_CHECK_ENDPOINT = '{{ slug_check_endpoint }}';
+        const PLATFORM_DOMAIN = '{{ platform_domain }}';
+        const MAX_SLUG_LENGTH = {{ max_slug_length|default:63 }};
+
+        const slugInput = document.getElementById('desiredSlug');
+        const slugStatusEl = document.getElementById('slugStatus');
+        const slugHelperText = document.getElementById('slugHelperText');
+        const slugPreviewValue = document.getElementById('slugPreviewValue');
+        const slugSuggestionsEl = document.getElementById('slugSuggestions');
+        const companyInput = document.getElementById('companyName');
+        const fullNameInput = document.getElementById('fullName');
+        const emailInput = document.getElementById('email');
+
+        let slugCheckTimeout = null;
+        let slugManualOverride = false;
+        const slugState = {
+            value: '',
+            available: false,
+            checking: false,
+        };
+
+        function togglePassword() {
+            const passwordInput = document.getElementById('password');
+            const toggleBtn = document.querySelector('.password-toggle-btn');
+            
+            if (passwordInput.type === 'password') {
+                passwordInput.type = 'text';
+                toggleBtn.textContent = 'Hide';
+            } else {
+                passwordInput.type = 'password';
+                toggleBtn.textContent = 'Show';
+            }
+        }
+
+        function showError(message) {
+            const errorDiv = document.getElementById('errorMessage');
+            errorDiv.textContent = message;
+            errorDiv.classList.add('show');
+            const successDiv = document.getElementById('successMessage');
+            successDiv.classList.remove('show');
+            successDiv.innerHTML = '';
+        }
+
+        function showSuccess(message, { allowHtml = false } = {}) {
+            const successDiv = document.getElementById('successMessage');
+            if (allowHtml) {
+                successDiv.innerHTML = message;
+            } else {
+                successDiv.textContent = message;
+            }
+            successDiv.classList.add('show');
+            const errorDiv = document.getElementById('errorMessage');
+            errorDiv.classList.remove('show');
+            errorDiv.textContent = '';
+        }
+
+        function hideMessages() {
+            const errorDiv = document.getElementById('errorMessage');
+            const successDiv = document.getElementById('successMessage');
+            errorDiv.classList.remove('show');
+            successDiv.classList.remove('show');
+            errorDiv.textContent = '';
+            successDiv.innerHTML = '';
+        }
+
+        function setLoading(loading) {
+            const submitButton = document.getElementById('submitButton');
+            const submitText = document.getElementById('submitText');
+            const submitSpinner = document.getElementById('submitSpinner');
+            
+            submitButton.disabled = loading;
+            if (loading) {
+                submitText.style.display = 'none';
+                submitSpinner.style.display = 'block';
+            } else {
+                submitText.style.display = 'inline';
+                submitSpinner.style.display = 'none';
+            }
+        }
+
+        function sanitizeSlugInput(value) {
+            let slug = (value || '').toLowerCase();
+            slug = slug.replace(/[^a-z0-9-]+/g, '-');
+            slug = slug.replace(/-{2,}/g, '-');
+            slug = slug.replace(/^-+|-+$/g, '');
+            if (slug.length > MAX_SLUG_LENGTH) {
+                slug = slug.slice(0, MAX_SLUG_LENGTH);
+            }
+            return slug;
+        }
+
+        function updateSlugPreview(slug) {
+            slugPreviewValue.textContent = slug || 'your-name';
+        }
+
+        function setSlugStatus(message, state) {
+            slugStatusEl.textContent = message;
+            slugStatusEl.classList.remove('available', 'unavailable', 'pending');
+            if (state) {
+                slugStatusEl.classList.add(state);
+            }
+        }
+
+        function renderSlugSuggestions(suggestions = []) {
+            if (!suggestions.length) {
+                slugSuggestionsEl.style.display = 'none';
+                slugSuggestionsEl.innerHTML = '';
+                return;
+            }
+
+            slugSuggestionsEl.style.display = 'flex';
+            slugSuggestionsEl.innerHTML = suggestions
+                .map((suggestion) => `<button type="button" class="slug-chip" data-slug="${suggestion}">${suggestion}.${PLATFORM_DOMAIN}</button>`)
+                .join('');
+        }
+
+        function scheduleSlugCheck(slug) {
+            clearTimeout(slugCheckTimeout);
+            slugState.value = slug;
+
+            if (!slug) {
+                slugState.available = false;
+                setSlugStatus('Required', 'pending');
+                slugHelperText.textContent = 'Please enter a subdomain to continue.';
+                renderSlugSuggestions([]);
+                return;
+            }
+
+            if (!SLUG_CHECK_ENDPOINT) {
+                slugState.available = true;
+                setSlugStatus('Looks good', 'available');
+                slugHelperText.textContent = `Your booking link will be https://${slug}.${PLATFORM_DOMAIN}/`;
+                renderSlugSuggestions([]);
+                return;
+            }
+
+            slugState.checking = true;
+            setSlugStatus('Checking...', 'pending');
+            slugHelperText.textContent = 'Hold on while we verify availability.';
+
+            slugCheckTimeout = setTimeout(() => {
+                fetchSlugAvailability(slug);
+            }, 350);
+        }
+
+        async function fetchSlugAvailability(slug) {
+            if (!slug) {
+                return false;
+            }
+
+            if (!SLUG_CHECK_ENDPOINT) {
+                slugState.value = slug;
+                slugState.available = true;
+                slugState.checking = false;
+                return true;
+            }
+
+            slugState.checking = true;
+            try {
+                const response = await fetch(`${SLUG_CHECK_ENDPOINT}?slug=${encodeURIComponent(slug)}`);
+                const data = await response.json();
+
+                slugState.value = data.slug || slug;
+                slugState.available = Boolean(data.available);
+                slugState.checking = false;
+
+                if (response.status === 429) {
+                    slugState.available = false;
+                    setSlugStatus('Too many attempts', 'unavailable');
+                    slugHelperText.textContent = 'Please wait a few seconds before trying again.';
+                    renderSlugSuggestions([]);
+                    return false;
+                }
+
+                if (slugState.available) {
+                    setSlugStatus('Available', 'available');
+                    slugHelperText.textContent = `Your booking link will be https://${slugState.value}.${PLATFORM_DOMAIN}/`;
+                    renderSlugSuggestions([]);
+                } else {
+                    setSlugStatus(data.message || 'Unavailable', 'unavailable');
+                    slugHelperText.textContent = 'Try one of the suggestions below.';
+                    renderSlugSuggestions(data.suggestions || []);
+                }
+
+                return slugState.available;
+            } catch (error) {
+                console.error('Slug availability error:', error);
+                slugState.available = false;
+                slugState.checking = false;
+                setSlugStatus('Unable to verify', 'pending');
+                slugHelperText.textContent = 'We will validate your subdomain when you submit.';
+                renderSlugSuggestions([]);
+                return false;
+            }
+        }
+
+        function autoPopulateSlug(sourceValue) {
+            if (slugManualOverride) {
+                return;
+            }
+            const sanitized = sanitizeSlugInput(sourceValue);
+            if (!sanitized) {
+                return;
+            }
+            slugInput.value = sanitized;
+            updateSlugPreview(sanitized);
+            scheduleSlugCheck(sanitized);
+        }
+
+        function applySlugSuggestion(slug) {
+            slugManualOverride = true;
+            slugInput.value = slug;
+            updateSlugPreview(slug);
+            scheduleSlugCheck(slug);
+        }
+
+        companyInput?.addEventListener('input', () => {
+            if (slugManualOverride) {
+                return;
+            }
+            autoPopulateSlug(companyInput.value);
+        });
+
+        fullNameInput?.addEventListener('input', () => {
+            if (companyInput.value.trim() || slugManualOverride) {
+                return;
+            }
+            autoPopulateSlug(fullNameInput.value);
+        });
+
+        emailInput?.addEventListener('blur', () => {
+            if (slugManualOverride || slugInput.value.trim()) {
+                return;
+            }
+            const emailValue = emailInput.value.trim();
+            if (!emailValue.includes('@')) {
+                return;
+            }
+            const handle = emailValue.split('@')[0];
+            autoPopulateSlug(handle);
+        });
+
+        slugInput.addEventListener('input', (event) => {
+            slugManualOverride = true;
+            const sanitized = sanitizeSlugInput(event.target.value);
+            event.target.value = sanitized;
+            updateSlugPreview(sanitized);
+            scheduleSlugCheck(sanitized);
+        });
+
+        slugInput.addEventListener('blur', () => {
+            if (!slugInput.value.trim()) {
+                setSlugStatus('Required', 'pending');
+                slugHelperText.textContent = 'Please choose a unique subdomain.';
+            }
+        });
+
+        slugSuggestionsEl.addEventListener('click', (event) => {
+            const chip = event.target.closest('.slug-chip');
+            if (!chip) {
+                return;
+            }
+            applySlugSuggestion(chip.dataset.slug);
+        });
+
+        document.getElementById('signupForm').addEventListener('submit', async (e) => {
+            e.preventDefault();
+            hideMessages();
+
+            const email = emailInput.value.trim();
+            const password = document.getElementById('password').value;
+            const fullName = fullNameInput.value.trim();
+            const companyName = companyInput.value.trim();
+            const desiredSlug = slugInput.value.trim();
+
+            if (!email || !password) {
+                showError('Please fill in email and password.');
+                return;
+            }
+
+            if (password.length < 6) {
+                showError('Password must be at least 6 characters.');
+                return;
+            }
+
+            if (!desiredSlug) {
+                showError('Please choose a subdomain for your workspace.');
+                return;
+            }
+
+            if (desiredSlug.length > MAX_SLUG_LENGTH) {
+                showError(`Subdomain must be ${MAX_SLUG_LENGTH} characters or fewer.`);
+                return;
+            }
+
+            if (slugState.value !== desiredSlug || slugState.checking) {
+                await fetchSlugAvailability(desiredSlug);
+            }
+
+            if (!slugState.available) {
+                showError('Choose an available subdomain before continuing.');
+                return;
+            }
+
+            setLoading(true);
+
+            try {
+                const payload = {
+                    email,
+                    password,
+                    desired_slug: desiredSlug,
+                };
+
+                if (fullName) {
+                    payload.full_name = fullName;
+                }
+                if (companyName) {
+                    payload.company_name = companyName;
+                }
+
+                const metadata = {};
+                if (fullName) {
+                    metadata.full_name = fullName;
+                }
+                if (companyName) {
+                    metadata.company_name = companyName;
+                }
+                metadata.desired_slug = desiredSlug;
+                if (Object.keys(metadata).length) {
+                    payload.metadata = metadata;
+                }
+
+                const response = await fetch(API_ENDPOINT, {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                    },
+                    body: JSON.stringify(payload),
+                });
+
+                const data = await response.json();
+
+                if (!response.ok) {
+                    throw new Error(data.error || data.message || data.detail || 'Signup failed');
+                }
+
+                const bookingLinkHtml = data.booking_url
+                    ? `<div class="success-link">Your booking page: <a href="${data.booking_url}" target="_blank">${data.booking_url}</a></div>`
+                    : '';
+
+                if (!data.session) {
+                    showSuccess(`Account created! Please check your email to confirm.<br>${bookingLinkHtml}`, { allowHtml: true });
+                    setTimeout(() => {
+                        window.location.href = LOGIN_URL;
+                    }, 2500);
+                } else {
+                    if (data.session.access_token) {
+                        localStorage.setItem('access_token', data.session.access_token);
+                        localStorage.setItem('refresh_token', data.session.refresh_token || '');
+                        localStorage.setItem('token_expires_at', data.session.expires_at || '');
+                    }
+
+                    const redirectUrl = data.boss_url || '/boss/';
+                    showSuccess(`Account created successfully! Redirecting... ${bookingLinkHtml}`, { allowHtml: true });
+                    setTimeout(() => {
+                        window.location.href = redirectUrl;
+                    }, 1200);
+                }
+            } catch (error) {
+                console.error('Signup error:', error);
+                showError(error.message || 'Failed to create account. Please try again.');
+            } finally {
+                setLoading(false);
+            }
+        });
+    </script>
+</body>
+</html>
+

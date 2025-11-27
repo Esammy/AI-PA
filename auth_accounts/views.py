@@ -1,5 +1,9 @@
 import uuid
+from django.conf import settings
 from django.db import transaction
+from django.urls import reverse
+from django.views.generic import TemplateView
+from django.shortcuts import redirect
 from rest_framework import status
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
@@ -31,23 +35,34 @@ class SignUpView(APIView):
 
         supabase = get_supabase_client()
         payload = serializer.validated_data
-        user_metadata = payload.pop('metadata', {})
+        user_metadata = payload.pop('metadata', {}) or {}
+        full_name = (payload.pop('full_name', '') or '').strip()
+        company_name = (payload.pop('company_name', '') or '').strip()
+        desired_slug = (payload.pop('desired_slug', '') or '').strip()
+        legacy_metadata_slug = (user_metadata.pop('desired_slug', '') or '').strip()
         email = payload['email']
+
+        desired_slug = Tenant.sanitize_slug(desired_slug or legacy_metadata_slug)
+
+        if full_name:
+            user_metadata.setdefault('full_name', full_name)
+        if company_name:
+            user_metadata.setdefault('company_name', company_name)
 
         # Create tenant first
         tenant_external_id = str(uuid.uuid4())
-        desired_slug = user_metadata.pop('desired_slug', None)
-        slug_source = desired_slug or user_metadata.get('company_name') or email.split('@')[0]
+        slug_source = desired_slug or company_name or user_metadata.get('full_name') or email.split('@')[0]
         slug_value = Tenant.generate_unique_slug(slug_source)
         tenant = Tenant.objects.create(
             external_id=tenant_external_id,
-            name=user_metadata.get('company_name', email.split('@')[0].title()),
+            name=company_name or user_metadata.get('company_name') or email.split('@')[0].title(),
             slug=slug_value,
             primary_contact_email=email,
         )
 
         # Store tenant_id in user metadata so it's included in JWT
         user_metadata['tenant_id'] = tenant_external_id
+        user_metadata['desired_slug'] = slug_value
 
         # Create Supabase auth user with tenant_id in metadata
         response = supabase.auth.sign_up(
@@ -70,12 +85,18 @@ class SignUpView(APIView):
                 is_active=True,
             )
 
+        booking_url = tenant.get_booking_url(request=request)
+        boss_url = tenant.get_boss_url(request=request)
+
         # response.session is None if email confirmation is required
         return Response(
             {
                 'user': response.user.model_dump() if response.user else None,
                 'session': response.session.model_dump() if response.session else None,
                 'tenant_id': tenant_external_id,
+                'tenant_slug': tenant.slug,
+                'booking_url': booking_url,
+                'boss_url': boss_url,
             },
             status=status.HTTP_201_CREATED,
         )
@@ -89,19 +110,45 @@ class SignInView(APIView):
         serializer = SignInSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
 
-        supabase = get_supabase_client()
-        res = supabase.auth.sign_in_with_password(serializer.validated_data)
+        try:
+            supabase = get_supabase_client()
+            res = supabase.auth.sign_in_with_password(serializer.validated_data)
 
-        session = res.session.model_dump()
-        return Response(
-            {
-                'access_token': session['access_token'],
-                'refresh_token': session['refresh_token'],
-                'token_type': session['token_type'],
-                'expires_at': session['expires_at'],
-                'user': res.user.model_dump(),
-            }
-        )
+            session = res.session.model_dump()
+            return Response(
+                {
+                    'access_token': session['access_token'],
+                    'refresh_token': session['refresh_token'],
+                    'token_type': session['token_type'],
+                    'expires_at': session['expires_at'],
+                    'user': res.user.model_dump(),
+                }
+            )
+        except Exception as e:
+            import logging
+            logger = logging.getLogger(__name__)
+            logger.error(f"Sign in error: {e}", exc_info=True)
+            
+            # Check if it's a connection error
+            error_msg = str(e)
+            if 'getaddrinfo' in error_msg or 'ConnectError' in error_msg:
+                return Response(
+                    {
+                        'error': 'Unable to connect to authentication service. Please check your Supabase configuration.',
+                        'detail': 'SUPABASE_URL environment variable may be missing or incorrect.'
+                    },
+                    status=status.HTTP_503_SERVICE_UNAVAILABLE
+                )
+            elif 'Invalid login credentials' in error_msg or '401' in error_msg:
+                return Response(
+                    {'error': 'Invalid email or password'},
+                    status=status.HTTP_401_UNAUTHORIZED
+                )
+            else:
+                return Response(
+                    {'error': 'Authentication failed', 'detail': str(e)},
+                    status=status.HTTP_500_INTERNAL_SERVER_ERROR
+                )
 
 
 class SignOutView(APIView):
@@ -330,3 +377,65 @@ class UserView(APIView):
             return Response({'detail': 'Failed to delete user'}, status=status.HTTP_400_BAD_REQUEST)
 
         return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+# ============================================================================
+# Phase 5: Login and Signup Page Views
+# ============================================================================
+
+class LoginPageView(TemplateView):
+    """
+    Login page for authentication.
+    
+    Works on both main site and tenant subdomains.
+    After login, redirects to the 'next' parameter or tenant's boss chat page.
+    """
+    template_name = 'auth_accounts/login.html'
+    
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        tenant = getattr(self.request, 'tenant', None)
+        
+        # Get redirect URL from 'next' parameter
+        next_url = self.request.GET.get('next', '')
+        if not next_url and tenant:
+            # Default to boss chat page if on tenant subdomain
+            next_url = '/boss/'
+        elif not next_url:
+            # On main site, redirect to login page (user should access via their subdomain)
+            # Or we could create a dashboard, but for now redirect to a helpful message
+            next_url = '/login/'
+        
+        context.update({
+            'tenant': tenant,
+            'tenant_name': tenant.name if tenant else None,
+            'next_url': next_url,
+            'api_endpoint': '/api/v1/auth/signin/',
+        })
+        return context
+
+
+class SignupPageView(TemplateView):
+    """
+    Signup page for new user registration.
+    
+    Works on both main site and tenant subdomains.
+    After signup, redirects to login or directly to boss chat if auto-login is enabled.
+    """
+    template_name = 'auth_accounts/signup.html'
+    
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        tenant = getattr(self.request, 'tenant', None)
+        platform_domain = getattr(settings, 'PLATFORM_DOMAIN', 'localhost').lstrip('.')
+        
+        context.update({
+            'tenant': tenant,
+            'tenant_name': tenant.name if tenant else None,
+            'api_endpoint': '/api/v1/auth/signup/',
+            'login_url': '/login/',
+            'slug_check_endpoint': reverse('tenancy:check-slug'),
+            'platform_domain': platform_domain or 'localhost',
+            'max_slug_length': Tenant.MAX_SLUG_LENGTH,
+        })
+        return context
