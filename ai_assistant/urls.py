@@ -17,7 +17,7 @@ Including another URLconf
 from django.contrib import admin
 from django.urls import path, include
 from core.views import AuthStatusView
-from marketing.views import LandingPageView
+from marketing.views import LandingPageView, AboutPageView, ContactPageView, MinutesPageView
 
 # Import tenant URL patterns and views
 from tenancy.urls import tenant_urlpatterns
@@ -43,6 +43,7 @@ urlpatterns = [
     path('api/v1/agents/', include('agents.urls')),
     path('api/v1/', include('tenancy.urls')),
     path('api/v1/services/', include('services.urls')),
+    path('api/v1/minutes/', include('meeting_minutes.urls')),
 ]
 
 # Authentication pages (work on both main site and tenant subdomains)
@@ -52,6 +53,11 @@ urlpatterns.extend([
     path('signup/', SignupPageView.as_view(), name='signup'),
     # Phase 6: Dashboard (works on both main site and tenant subdomains)
     path('dashboard/', DashboardView.as_view(), name='dashboard'),
+    # General pages
+    path('about/', AboutPageView.as_view(), name='about'),
+    path('contact/', ContactPageView.as_view(), name='contact'),
+    # Minutes page (requires authentication)
+    path('minutes/', MinutesPageView.as_view(), name='minutes-page'),
 ])
 
 # Tenant subdomain URL patterns (johndoe.yourplatform.com)

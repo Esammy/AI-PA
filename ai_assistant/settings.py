@@ -144,6 +144,7 @@ INSTALLED_APPS = [
     'services',
     'tools',
     'marketing',
+    'meeting_minutes',
 
     'django.contrib.admin',
     'django.contrib.auth',
