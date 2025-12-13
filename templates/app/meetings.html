@@ -1,0 +1,676 @@
+{% extends 'app/base.html' %}
+{% load static %}
+
+{% block app_content %}
+<div class="meetings-container">
+    <div class="meetings-header">
+        <h1 class="page-title">Meeting Minutes</h1>
+        <p class="page-subtitle">Record meetings and review AI-generated minutes</p>
+    </div>
+    
+    <!-- Recording Section -->
+    <section class="recording-section" aria-labelledby="recording-heading">
+        <div class="card card-lg">
+            <div class="card-header">
+                <h2 id="recording-heading" class="card-title">Recording</h2>
+            </div>
+            <div class="card-body recording-body">
+                <div class="recording-main">
+                    <div class="recording-status" id="recordingStatus">
+                        <span class="status-dot status-idle" id="statusDot"></span>
+                        <div class="status-text-group">
+                            <span class="status-text" id="statusText">Ready to record</span>
+                            <span class="status-subtext" id="statusSubtext">
+                                Click “Start Recording” to begin a new session.
+                            </span>
+                        </div>
+                    </div>
+                    
+                    <div class="recording-actions">
+                        <button type="button" class="btn btn-primary btn-lg" id="startRecordingBtn">
+                            Start Recording
+                        </button>
+                        <button type="button" class="btn btn-danger btn-lg" id="stopRecordingBtn" style="display:none;">
+                            Stop Recording
+                        </button>
+                    </div>
+                </div>
+                
+                <div class="recording-meta">
+                    <div class="recording-timer" aria-live="polite" id="recordingTimer">00:00</div>
+                    <div class="recording-progress-wrapper" aria-hidden="true">
+                        <div class="recording-progress-bar">
+                            <div class="recording-progress-fill" id="processingProgress" style="width:0%;"></div>
+                        </div>
+                        <span class="recording-progress-text" id="processingText"></span>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </section>
+    
+    <!-- Minutes List -->
+    <section class="minutes-section" aria-labelledby="minutes-heading">
+        <div class="minutes-header">
+            <div>
+                <h2 id="minutes-heading" class="section-title">Meeting Minutes</h2>
+                <p class="section-subtitle">Review summaries of your recent meetings</p>
+            </div>
+            {% if minutes %}
+            <div class="minutes-filters">
+                <div class="filter-group">
+                    <label for="minutesSearch" class="filter-label">Search</label>
+                    <input
+                        type="search"
+                        id="minutesSearch"
+                        class="form-input filter-input"
+                        placeholder="Search by title or content..."
+                        aria-label="Search minutes"
+                    />
+                </div>
+                <div class="filter-group">
+                    <label for="minutesSort" class="filter-label">Sort</label>
+                    <select id="minutesSort" class="form-select filter-select" aria-label="Sort minutes">
+                        <option value="newest">Newest first</option>
+                        <option value="oldest">Oldest first</option>
+                    </select>
+                </div>
+            </div>
+            {% endif %}
+        </div>
+        
+        {% if minutes %}
+        <div class="minutes-grid" id="minutesGrid">
+            {% for minute in minutes %}
+            <article
+                class="minutes-card"
+                data-minutes-id="{{ minute.id }}"
+                data-minutes-date="{{ minute.generated_at|date:'Y-m-d H:i:s' }}"
+                data-minutes-title="{{ minute.recording.calendar_event.title|default:'Meeting' }}"
+            >
+                <div class="minutes-card-header">
+                    <h3 class="minutes-title">
+                        {{ minute.recording.calendar_event.title|default:"Meeting on " }}{{ minute.generated_at|date:"F d, Y" }}
+                    </h3>
+                    <span class="minutes-badge">Minutes Ready</span>
+                </div>
+                <p class="minutes-date">
+                    {{ minute.generated_at|date:"F d, Y \\a\\t g:i A" }}
+                </p>
+                <p class="minutes-preview">
+                    {{ minute.structured_content|truncatewords:40 }}
+                </p>
+                <div class="minutes-actions">
+                    <button
+                        type="button"
+                        class="btn btn-ghost btn-sm"
+                        data-view-minutes="{{ minute.id }}"
+                    >
+                        View details
+                    </button>
+                    <a
+                        href="/api/v1/minutes/minutes/{{ minute.id }}/download/?format=markdown"
+                        class="btn btn-secondary btn-sm"
+                    >
+                        Download
+                    </a>
+                </div>
+            </article>
+            {% endfor %}
+        </div>
+        {% else %}
+        <div class="empty-state">
+            <div class="empty-illustration" aria-hidden="true">📝</div>
+            <p class="empty-title">No meetings recorded yet</p>
+            <p class="empty-subtitle">Start your first recording to generate AI-powered minutes.</p>
+            <button type="button" class="btn btn-primary" id="startFirstRecordingBtn">
+                Start your first recording
+            </button>
+        </div>
+        {% endif %}
+    </section>
+</div>
+
+<!-- Minutes Detail Modal -->
+<div class="modal" id="minutesDetailModal" role="dialog" aria-modal="true" aria-labelledby="minutesDetailModal-title" aria-hidden="true">
+  <div class="modal-backdrop" data-modal-close></div>
+  <div class="modal-container modal-lg">
+    <div class="modal-header">
+      <h3 class="modal-title" id="minutesDetailModal-title">Meeting Minutes</h3>
+      <button type="button" class="modal-close" aria-label="Close modal" data-modal-close>
+        <span aria-hidden="true">&times;</span>
+      </button>
+    </div>
+    <div class="modal-body">
+      <div class="minutes-detail-content">
+        <pre id="minutesDetailText" class="minutes-detail-text" aria-label="Minutes content"></pre>
+      </div>
+    </div>
+    <div class="modal-footer">
+      <button type="button" class="btn btn-secondary" data-modal-close>Close</button>
+    </div>
+  </div>
+</div>
+
+<style>
+.meetings-container {
+  max-width: 1200px;
+  margin: 0 auto;
+}
+
+.meetings-header {
+  margin-bottom: var(--spacing-6);
+}
+
+.page-title {
+  font-size: var(--heading-h2-size);
+  font-weight: var(--heading-h2-weight);
+  margin-bottom: var(--spacing-2);
+  color: var(--color-text-primary);
+}
+
+.page-subtitle {
+  font-size: var(--font-size-base);
+  color: var(--color-text-secondary);
+}
+
+.recording-section {
+  margin-bottom: var(--spacing-8);
+}
+
+.recording-body {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: var(--spacing-6);
+  align-items: center;
+}
+
+.recording-main {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-4);
+}
+
+.recording-status {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-3);
+}
+
+.status-dot {
+  width: 14px;
+  height: 14px;
+  border-radius: var(--radius-full);
+}
+
+.status-text-group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-1);
+}
+
+.status-text {
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-medium);
+  color: var(--color-text-primary);
+}
+
+.status-subtext {
+  font-size: var(--font-size-xs);
+  color: var(--color-text-secondary);
+}
+
+.status-idle {
+  background: var(--color-gray-400);
+}
+
+.status-recording {
+  background: var(--color-error);
+  animation: pulse 1.5s infinite;
+}
+
+.status-processing {
+  background: var(--color-warning);
+}
+
+.status-ready {
+  background: var(--color-success);
+}
+
+@keyframes pulse {
+  0% { transform: scale(1); opacity: 1; }
+  50% { transform: scale(1.1); opacity: 0.7; }
+  100% { transform: scale(1); opacity: 1; }
+}
+
+.recording-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--spacing-3);
+}
+
+.recording-meta {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: var(--spacing-2);
+  min-width: 220px;
+}
+
+.recording-timer {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', 'Courier New', monospace;
+  font-size: var(--font-size-lg);
+  font-weight: var(--font-weight-semibold);
+  color: var(--color-text-primary);
+}
+
+.recording-progress-wrapper {
+  width: 100%;
+}
+
+.recording-progress-bar {
+  width: 100%;
+  height: 6px;
+  background: var(--color-bg-secondary);
+  border-radius: var(--radius-full);
+  overflow: hidden;
+}
+
+.recording-progress-fill {
+  height: 100%;
+  width: 0%;
+  background: var(--color-primary);
+  transition: width var(--transition-base);
+}
+
+.recording-progress-text {
+  margin-top: var(--spacing-1);
+  font-size: var(--font-size-xs);
+  color: var(--color-text-secondary);
+}
+
+.minutes-section {
+  margin-bottom: var(--spacing-8);
+}
+
+.minutes-header {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: var(--spacing-4);
+  align-items: flex-end;
+  margin-bottom: var(--spacing-4);
+}
+
+.section-title {
+  font-size: var(--heading-h3-size);
+  font-weight: var(--heading-h3-weight);
+  color: var(--color-text-primary);
+}
+
+.section-subtitle {
+  font-size: var(--font-size-sm);
+  color: var(--color-text-secondary);
+}
+
+.minutes-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--spacing-4);
+}
+
+.filter-group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-1);
+}
+
+.filter-label {
+  font-size: var(--font-size-xs);
+  color: var(--color-text-secondary);
+}
+
+.filter-input,
+.filter-select {
+  width: 220px;
+}
+
+.minutes-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+  gap: var(--spacing-4);
+}
+
+.minutes-card {
+  background: var(--color-bg-primary);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  padding: var(--spacing-5);
+  box-shadow: var(--shadow-sm);
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-3);
+}
+
+.minutes-card-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: var(--spacing-3);
+}
+
+.minutes-title {
+  font-size: var(--font-size-base);
+  font-weight: var(--font-weight-semibold);
+  color: var(--color-text-primary);
+  margin: 0;
+}
+
+.minutes-badge {
+  font-size: var(--font-size-xs);
+  padding: var(--spacing-1) var(--spacing-2);
+  border-radius: var(--radius-full);
+  background: var(--color-success-soft, #ecfdf3);
+  color: var(--color-success);
+  font-weight: var(--font-weight-medium);
+}
+
+.minutes-date {
+  font-size: var(--font-size-xs);
+  color: var(--color-text-secondary);
+}
+
+.minutes-preview {
+  font-size: var(--font-size-sm);
+  color: var(--color-text-primary);
+  line-height: var(--line-height-relaxed);
+}
+
+.minutes-actions {
+  display: flex;
+  gap: var(--spacing-2);
+  margin-top: var(--spacing-2);
+}
+
+.empty-state {
+  text-align: center;
+  padding: var(--spacing-12) var(--spacing-4);
+  color: var(--color-text-secondary);
+}
+
+.empty-illustration {
+  font-size: 3rem;
+  margin-bottom: var(--spacing-4);
+}
+
+.empty-title {
+  font-size: var(--font-size-lg);
+  font-weight: var(--font-weight-semibold);
+  margin-bottom: var(--spacing-2);
+  color: var(--color-text-primary);
+}
+
+.empty-subtitle {
+  font-size: var(--font-size-sm);
+  margin-bottom: var(--spacing-4);
+}
+
+.minutes-detail-content {
+  max-height: 60vh;
+  overflow: auto;
+}
+
+.minutes-detail-text {
+  white-space: pre-wrap;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', 'Courier New', monospace;
+  font-size: var(--font-size-sm);
+  line-height: var(--line-height-relaxed);
+}
+
+@media (max-width: 768px) {
+  .recording-body {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+  
+  .recording-meta {
+    align-items: flex-start;
+    width: 100%;
+  }
+  
+  .filter-input,
+  .filter-select {
+    width: 100%;
+  }
+  
+  .minutes-grid {
+    grid-template-columns: 1fr;
+  }
+}
+</style>
+
+<script>
+document.addEventListener('DOMContentLoaded', function() {
+  const startBtn = document.getElementById('startRecordingBtn');
+  const stopBtn = document.getElementById('stopRecordingBtn');
+  const startFirstBtn = document.getElementById('startFirstRecordingBtn');
+  const statusDot = document.getElementById('statusDot');
+  const statusText = document.getElementById('statusText');
+  const statusSubtext = document.getElementById('statusSubtext');
+  const recordingTimer = document.getElementById('recordingTimer');
+  const processingProgress = document.getElementById('processingProgress');
+  const processingText = document.getElementById('processingText');
+  const minutesGrid = document.getElementById('minutesGrid');
+  const minutesSearch = document.getElementById('minutesSearch');
+  const minutesSort = document.getElementById('minutesSort');
+  const detailTextEl = document.getElementById('minutesDetailText');
+  const detailModalId = 'minutesDetailModal';
+
+  const API_BASE = '/api/v1/minutes/';
+  let recordingId = null;
+  let timerInterval = null;
+  let statusInterval = null;
+  let startTimestamp = null;
+
+  function getAuthHeaders() {
+    const token = localStorage.getItem('access_token');
+    return {
+      'Content-Type': 'application/json',
+      'Authorization': token ? `Bearer ${token}` : ''
+    };
+  }
+
+  function setStatus(state, message, subtext) {
+    statusDot.className = 'status-dot';
+    if (state === 'idle') statusDot.classList.add('status-idle');
+    if (state === 'recording') statusDot.classList.add('status-recording');
+    if (state === 'processing') statusDot.classList.add('status-processing');
+    if (state === 'ready') statusDot.classList.add('status-ready');
+    statusText.textContent = message;
+    if (subtext !== undefined && statusSubtext) statusSubtext.textContent = subtext;
+  }
+
+  function formatDuration(seconds) {
+    const mins = Math.floor(seconds / 60);
+    const secs = seconds % 60;
+    return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+  }
+
+  function startTimer() {
+    startTimestamp = Date.now();
+    if (timerInterval) clearInterval(timerInterval);
+    timerInterval = setInterval(() => {
+      const elapsed = Math.floor((Date.now() - startTimestamp) / 1000);
+      recordingTimer.textContent = formatDuration(elapsed);
+    }, 1000);
+  }
+
+  function stopTimer() {
+    if (timerInterval) {
+      clearInterval(timerInterval);
+      timerInterval = null;
+    }
+  }
+
+  function startStatusPolling() {
+    if (statusInterval) clearInterval(statusInterval);
+    statusInterval = setInterval(async () => {
+      if (!recordingId) return;
+      try {
+        const url = `${API_BASE}recordings/status/?recording_id=${encodeURIComponent(recordingId)}`;
+        const response = await fetch(url, { headers: getAuthHeaders() });
+        const data = await response.json();
+        if (!response.ok || !data.success) throw new Error(data.error || 'Failed to get status');
+
+        const processing = data.processing || {};
+        const progress = processing.progress_percentage || 0;
+        if (processingProgress) processingProgress.style.width = `${progress}%`;
+        if (processingText) processingText.textContent = processing.status_message || '';
+
+        if (data.minutes_ready && data.minutes_id) {
+          setStatus('ready', 'Minutes ready', 'Refresh the page to see the latest minutes.');
+          if (typeof showToast === 'function') {
+            showToast('success-toast', 'Minutes are ready! Refresh the page to see them.', 'success');
+          }
+          clearInterval(statusInterval);
+          statusInterval = null;
+        }
+      } catch (err) {
+        console.error('Status polling error:', err);
+        clearInterval(statusInterval);
+        statusInterval = null;
+        if (typeof showToast === 'function') {
+          showToast('error-toast', 'Failed to get recording status', 'error');
+        }
+      }
+    }, 3000);
+  }
+
+  async function startRecording() {
+    try {
+      if (!localStorage.getItem('access_token')) {
+        window.location.href = '/login/?next=' + encodeURIComponent(window.location.pathname);
+        return;
+      }
+      startBtn.disabled = true;
+      setStatus('recording', 'Recording in progress', 'Speak naturally. Click “Stop Recording” when you are done.');
+
+      const response = await fetch(`${API_BASE}recordings/start/`, {
+        method: 'POST',
+        headers: getAuthHeaders(),
+        body: JSON.stringify({})
+      });
+      const data = await response.json();
+      if (!response.ok || !data.success) throw new Error(data.error || 'Failed to start recording');
+
+      recordingId = data.recording_id;
+      startBtn.style.display = 'none';
+      stopBtn.style.display = 'inline-flex';
+      startTimer();
+    } catch (err) {
+      console.error('Start recording error:', err);
+      setStatus('idle', 'Ready to record', 'Click “Start Recording” to begin a new session.');
+      if (typeof showToast === 'function') {
+        showToast('error-toast', err.message || 'Failed to start recording', 'error');
+      } else {
+        alert(err.message || 'Failed to start recording');
+      }
+    } finally {
+      startBtn.disabled = false;
+    }
+  }
+
+  async function stopRecording() {
+    try {
+      stopBtn.disabled = true;
+      stopTimer();
+      setStatus('processing', 'Processing recording', 'We’re generating your transcription and minutes.');
+
+      const response = await fetch(`${API_BASE}recordings/stop/`, {
+        method: 'POST',
+        headers: getAuthHeaders(),
+        body: JSON.stringify({ recording_id: recordingId })
+      });
+      const data = await response.json();
+      if (!response.ok || !data.success) throw new Error(data.error || 'Failed to stop recording');
+
+      startBtn.style.display = 'inline-flex';
+      stopBtn.style.display = 'none';
+      startStatusPolling();
+    } catch (err) {
+      console.error('Stop recording error:', err);
+      if (typeof showToast === 'function') {
+        showToast('error-toast', err.message || 'Failed to stop recording', 'error');
+      } else {
+        alert(err.message || 'Failed to stop recording');
+      }
+    } finally {
+      stopBtn.disabled = false;
+    }
+  }
+
+  if (startBtn) startBtn.addEventListener('click', startRecording);
+  if (stopBtn) stopBtn.addEventListener('click', stopRecording);
+  if (startFirstBtn && startBtn) {
+    startFirstBtn.addEventListener('click', function() {
+      startBtn.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      startBtn.click();
+    });
+  }
+
+  function applyMinutesFilters() {
+    if (!minutesGrid) return;
+    const cards = Array.from(minutesGrid.querySelectorAll('.minutes-card'));
+    const query = (minutesSearch?.value || '').toLowerCase();
+    const sort = minutesSort?.value || 'newest';
+
+    cards.forEach(card => {
+      const title = (card.dataset.minutesTitle || '').toLowerCase();
+      const preview = (card.querySelector('.minutes-preview')?.textContent || '').toLowerCase();
+      const matches = !query || title.includes(query) || preview.includes(query);
+      card.style.display = matches ? '' : 'none';
+    });
+
+    const visibleCards = cards.filter(c => c.style.display !== 'none');
+    visibleCards.sort((a, b) => {
+      const da = new Date(a.dataset.minutesDate || '');
+      const db = new Date(b.dataset.minutesDate || '');
+      return sort === 'oldest' ? da - db : db - da;
+    });
+    visibleCards.forEach(card => minutesGrid.appendChild(card));
+  }
+
+  if (minutesSearch) minutesSearch.addEventListener('input', applyMinutesFilters);
+  if (minutesSort) minutesSort.addEventListener('change', applyMinutesFilters);
+
+  if (minutesGrid && detailTextEl) {
+    minutesGrid.addEventListener('click', async function(e) {
+      const btn = e.target.closest('[data-view-minutes]');
+      if (!btn) return;
+      const minutesId = btn.getAttribute('data-view-minutes');
+      if (!minutesId) return;
+
+      try {
+        const url = `/api/v1/minutes/minutes/${encodeURIComponent(minutesId)}/download/?format=markdown`;
+        const response = await fetch(url, { headers: getAuthHeaders() });
+        const text = await response.text();
+        detailTextEl.textContent = text || 'No content available.';
+        if (typeof openModal === 'function') {
+          openModal(detailModalId);
+        }
+      } catch (err) {
+        console.error('Load minutes detail error:', err);
+        if (typeof showToast === 'function') {
+          showToast('error-toast', 'Failed to load minutes content', 'error');
+        } else {
+          alert('Failed to load minutes content');
+        }
+      }
+    });
+  }
+});
+</script>
+{% endblock %}
+
+

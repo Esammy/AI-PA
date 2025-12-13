@@ -2,6 +2,7 @@
 Mixins for tenant-based authentication and authorization.
 """
 from typing import Optional
+import uuid
 from django.http import HttpResponseRedirect, HttpResponseForbidden
 from django.urls import reverse
 from django.contrib.auth import logout
@@ -120,17 +121,30 @@ class TenantOwnerRequiredMixin:
     def _get_tenant_user(self, user, tenant: Tenant) -> Optional[TenantUser]:
         """Get TenantUser record linking user to tenant."""
         try:
-            # For SupabaseUser, extract auth_user_id from claims
+            # For Django User model (new authentication method)
+            if hasattr(user, 'id') and not hasattr(user, 'claims'):
+                # This is a Django User object
+                return TenantUser.objects.filter(
+                    tenant=tenant,
+                    user=user,  # Use user ForeignKey
+                    is_active=True
+                ).first()
+            
+            # For SupabaseUser (legacy), extract auth_user_id from claims
             if hasattr(user, 'claims'):
                 auth_user_id = user.claims.get('sub') or user.claims.get('id')
                 if auth_user_id:
-                    return TenantUser.objects.filter(
-                        tenant=tenant,
-                        auth_user_id=auth_user_id,
-                        is_active=True
-                    ).first()
+                    try:
+                        auth_user_uuid = uuid.UUID(str(auth_user_id))
+                        return TenantUser.objects.filter(
+                            tenant=tenant,
+                            auth_user_id=auth_user_uuid,  # Use auth_user_id for Supabase users
+                            is_active=True
+                        ).first()
+                    except (ValueError, TypeError):
+                        pass
             
-            # For Django User model, check by email
+            # Fallback: For Django User model, check by email (backward compatibility)
             if hasattr(user, 'email'):
                 return TenantUser.objects.filter(
                     tenant=tenant,

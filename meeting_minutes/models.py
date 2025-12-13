@@ -14,7 +14,7 @@ from django.core.validators import MinValueValidator, MaxValueValidator
 from django.db import models
 from django.utils import timezone
 
-from tenancy.models import TenantAwareModel, TimeStampedModel
+from tenancy.models import TenantAwareModel, TimeStampedModel, TenantScopedManager
 
 logger = logging.getLogger(__name__)
 
@@ -73,7 +73,7 @@ class MeetingRecording(TenantAwareModel):
     )
     metadata = models.JSONField(default=dict, blank=True)
     
-    objects = models.Manager()
+    objects: TenantScopedManager = TenantScopedManager()
     
     class Meta:
         db_table = "meeting_recordings"
@@ -152,7 +152,7 @@ class Transcription(TenantAwareModel):
     )
     metadata = models.JSONField(default=dict, blank=True)
     
-    objects = models.Manager()
+    objects: TenantScopedManager = TenantScopedManager()
     
     class Meta:
         db_table = "transcriptions"
@@ -214,7 +214,7 @@ class MeetingMinutes(TenantAwareModel):
     )
     metadata = models.JSONField(default=dict, blank=True)
     
-    objects = models.Manager()
+    objects: TenantScopedManager = TenantScopedManager()
     
     class Meta:
         db_table = "meeting_minutes"
@@ -255,7 +255,7 @@ class ProcessingStatus(TenantAwareModel):
     # Error tracking
     error_message = models.TextField(blank=True)
     
-    objects = models.Manager()
+    objects: TenantScopedManager = TenantScopedManager()
     
     class Meta:
         db_table = "processing_statuses"

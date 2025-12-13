@@ -1,400 +1,637 @@
-<!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>{% if tenant_name %}Login - {{ tenant_name }}{% else %}Login{% endif %}</title>
-    <style>
-        * {
-            margin: 0;
-            padding: 0;
-            box-sizing: border-box;
-        }
+{% extends 'public/base.html' %}
+{% load static %}
 
-        :root {
-            --primary-gradient: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
-            --bg-gradient: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
-            --text-primary: #1a1a1a;
-            --text-secondary: #6b7280;
-            --border-color: #e5e7eb;
-            --error-color: #ef4444;
-            --success-color: #10b981;
-            --shadow-md: 0 4px 6px -1px rgba(0, 0, 0, 0.1), 0 2px 4px -1px rgba(0, 0, 0, 0.06);
-            --shadow-lg: 0 10px 15px -3px rgba(0, 0, 0, 0.1), 0 4px 6px -2px rgba(0, 0, 0, 0.05);
-        }
+{% block title %}{% if tenant_name %}Login - {{ tenant_name }}{% else %}Login{% endif %}{% endblock %}
 
-        body {
-            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Roboto', 'Oxygen', 'Ubuntu', 'Cantarell', 'Fira Sans', 'Droid Sans', 'Helvetica Neue', sans-serif;
-            background: var(--bg-gradient);
-            min-height: 100vh;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            padding: 20px;
-            -webkit-font-smoothing: antialiased;
-            -moz-osx-font-smoothing: grayscale;
-        }
+{% block public_content %}
+<main class="auth-page">
+  <div class="auth-container">
+    <div class="auth-card" role="form">
+      <!-- Logo/Brand -->
+      <div class="auth-header">
+        <div class="auth-logo">
+          <svg width="40" height="40" viewBox="0 0 40 40" fill="none" xmlns="http://www.w3.org/2000/svg">
+            <rect width="40" height="40" rx="8" fill="url(#gradient)"/>
+            <path d="M20 12L28 18L20 24L12 18L20 12Z" fill="white" opacity="0.9"/>
+            <path d="M20 16L24 19L20 22L16 19L20 16Z" fill="white"/>
+            <defs>
+              <linearGradient id="gradient" x1="0" y1="0" x2="40" y2="40" gradientUnits="userSpaceOnUse">
+                <stop stop-color="#3B82F6"/>
+                <stop offset="1" stop-color="#2563EB"/>
+              </linearGradient>
+            </defs>
+          </svg>
+        </div>
+        <h1 class="auth-title">Welcome back</h1>
+        <p class="auth-subtitle">
+          {% if tenant_name %}
+            Sign in to manage {{ tenant_name }}
+          {% else %}
+            Sign in to your AI-PA workspace
+          {% endif %}
+        </p>
+      </div>
 
-        .auth-container {
-            width: 100%;
-            max-width: 420px;
-            background: white;
-            border-radius: 24px;
-            box-shadow: var(--shadow-lg);
-            padding: 40px;
-            animation: slideUp 0.4s ease-out;
-        }
+      <!-- Alerts -->
+      <div id="errorMessage" class="auth-alert auth-alert-error" role="alert" aria-live="assertive"></div>
+      <div id="successMessage" class="auth-alert auth-alert-success" role="status" aria-live="polite"></div>
 
-        @keyframes slideUp {
-            from {
-                opacity: 0;
-                transform: translateY(20px);
-            }
-            to {
-                opacity: 1;
-                transform: translateY(0);
-            }
-        }
-
-        .auth-header {
-            text-align: center;
-            margin-bottom: 32px;
-        }
-
-        .auth-header h1 {
-            font-size: 1.875rem;
-            font-weight: 700;
-            color: var(--text-primary);
-            margin-bottom: 8px;
-            letter-spacing: -0.02em;
-        }
-
-        .auth-header p {
-            color: var(--text-secondary);
-            font-size: 0.9375rem;
-        }
-
-        .form-group {
-            margin-bottom: 20px;
-        }
-
-        .form-label {
-            display: block;
-            font-size: 0.875rem;
-            font-weight: 500;
-            color: var(--text-primary);
-            margin-bottom: 8px;
-        }
-
-        .form-input {
-            width: 100%;
-            padding: 12px 16px;
-            border: 2px solid var(--border-color);
-            border-radius: 12px;
-            font-size: 0.9375rem;
-            font-family: inherit;
-            transition: all 0.2s ease;
-            background: #f9fafb;
-        }
-
-        .form-input:focus {
-            outline: none;
-            border-color: #667eea;
-            background: white;
-            box-shadow: 0 0 0 3px rgba(102, 126, 234, 0.1);
-        }
-
-        .form-input::placeholder {
-            color: #9ca3af;
-        }
-
-        .error-message {
-            background: #fef2f2;
-            color: var(--error-color);
-            padding: 12px 16px;
-            border-radius: 12px;
-            border: 1px solid #fecaca;
-            margin-bottom: 20px;
-            font-size: 0.875rem;
-            display: none;
-        }
-
-        .error-message.show {
-            display: block;
-        }
-
-        .success-message {
-            background: #f0fdf4;
-            color: var(--success-color);
-            padding: 12px 16px;
-            border-radius: 12px;
-            border: 1px solid #bbf7d0;
-            margin-bottom: 20px;
-            font-size: 0.875rem;
-            display: none;
-        }
-
-        .success-message.show {
-            display: block;
-        }
-
-        .submit-button {
-            width: 100%;
-            padding: 14px;
-            background: var(--primary-gradient);
-            color: white;
-            border: none;
-            border-radius: 12px;
-            font-size: 1rem;
-            font-weight: 600;
-            cursor: pointer;
-            transition: all 0.2s ease;
-            box-shadow: var(--shadow-md);
-            margin-top: 8px;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            gap: 8px;
-        }
-
-        .submit-button:hover:not(:disabled) {
-            transform: translateY(-2px);
-            box-shadow: var(--shadow-lg);
-        }
-
-        .submit-button:disabled {
-            opacity: 0.6;
-            cursor: not-allowed;
-        }
-
-        .submit-button .spinner {
-            width: 18px;
-            height: 18px;
-            border: 2px solid rgba(255, 255, 255, 0.3);
-            border-top-color: white;
-            border-radius: 50%;
-            animation: spin 0.8s linear infinite;
-        }
-
-        @keyframes spin {
-            to {
-                transform: rotate(360deg);
-            }
-        }
-
-        .auth-footer {
-            text-align: center;
-            margin-top: 24px;
-            padding-top: 24px;
-            border-top: 1px solid var(--border-color);
-        }
-
-        .auth-footer p {
-            color: var(--text-secondary);
-            font-size: 0.875rem;
-        }
-
-        .auth-footer a {
-            color: #667eea;
-            text-decoration: none;
-            font-weight: 500;
-        }
-
-        .auth-footer a:hover {
-            text-decoration: underline;
-        }
-
-        .password-toggle {
-            position: relative;
-        }
-
-        .password-toggle-btn {
-            position: absolute;
-            right: 12px;
-            top: 50%;
-            transform: translateY(-50%);
-            background: none;
-            border: none;
-            color: var(--text-secondary);
-            cursor: pointer;
-            font-size: 0.875rem;
-            padding: 4px 8px;
-        }
-
-        .password-toggle-btn:hover {
-            color: var(--text-primary);
-        }
-
-        @media (max-width: 480px) {
-            .auth-container {
-                padding: 24px;
-            }
-
-            .auth-header h1 {
-                font-size: 1.5rem;
-            }
-        }
-    </style>
-</head>
-<body>
-    <div class="auth-container">
-        <div class="auth-header">
-            <h1>Welcome Back</h1>
-            <p>{% if tenant_name %}Sign in to manage {{ tenant_name }}{% else %}Sign in to your account{% endif %}</p>
+      <!-- Form -->
+      <form id="loginForm" novalidate class="auth-form">
+        <div class="form-group">
+          <label class="form-label" for="email">Email address</label>
+          <div class="input-wrapper">
+            <svg class="input-icon" width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor">
+              <path d="M3 4h14a1 1 0 0 1 1v10a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1z"/>
+              <path d="M3 5l7 5 7-5"/>
+            </svg>
+            <input
+              type="email"
+              id="email"
+              name="email"
+              class="form-input"
+              placeholder="you@example.com"
+              required
+              autocomplete="email"
+              autofocus
+            />
+          </div>
         </div>
 
-        <div id="errorMessage" class="error-message"></div>
-        <div id="successMessage" class="success-message"></div>
-
-        <form id="loginForm">
-            <div class="form-group">
-                <label class="form-label" for="email">Email</label>
-                <input
-                    type="email"
-                    id="email"
-                    name="email"
-                    class="form-input"
-                    placeholder="you@example.com"
-                    required
-                    autocomplete="email"
-                />
-            </div>
-
-            <div class="form-group">
-                <label class="form-label" for="password">Password</label>
-                <div class="password-toggle">
-                    <input
-                        type="password"
-                        id="password"
-                        name="password"
-                        class="form-input"
-                        placeholder="Enter your password"
-                        required
-                        autocomplete="current-password"
-                    />
-                    <button type="button" class="password-toggle-btn" onclick="togglePassword()">Show</button>
-                </div>
-            </div>
-
-            <button type="submit" class="submit-button" id="submitButton">
-                <span id="submitText">Sign In</span>
-                <span id="submitSpinner" class="spinner" style="display: none;"></span>
+        <div class="form-group">
+          <label class="form-label" for="password">Password</label>
+          <div class="input-wrapper">
+            <svg class="input-icon" width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor">
+              <rect x="3" y="8" width="14" height="8" rx="2"/>
+              <path d="M6 8V5a4 4 0 0 1 8 0v3"/>
+            </svg>
+            <input
+              type="password"
+              id="password"
+              name="password"
+              class="form-input"
+              placeholder="Enter your password"
+              required
+              autocomplete="current-password"
+            />
+            <button type="button" class="password-toggle-btn" onclick="togglePassword()" aria-label="Toggle password visibility">
+              <svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor">
+                <path d="M1 9s2-4 7-4 7 4 7 4-2 4-7 4-7-4-7-4z"/>
+                <circle cx="9" cy="9" r="2"/>
+              </svg>
             </button>
-        </form>
-
-        <div class="auth-footer">
-            <p>Don't have an account? <a href="/signup/">Sign up</a></p>
+          </div>
         </div>
+
+        <div class="form-options">
+          <label class="checkbox-label">
+            <input type="checkbox" id="rememberMe" name="rememberMe" />
+            <span>Remember me</span>
+          </label>
+          <a href="/reset-password/" class="forgot-password-link">Forgot password?</a>
+        </div>
+
+        <button type="submit" class="btn btn-primary btn-lg auth-submit" id="submitButton">
+          <span id="submitText">Sign in</span>
+          <span id="submitSpinner" class="btn-spinner" style="display: none;"></span>
+        </button>
+      </form>
+
+      <!-- Divider -->
+      <div class="auth-divider">
+        <span>or continue with</span>
+      </div>
+
+      <!-- Social Login -->
+      <div class="social-login">
+        <button type="button" class="btn btn-social" id="googleLoginBtn" disabled>
+          <svg width="18" height="18" viewBox="0 0 18 18" fill="none" xmlns="http://www.w3.org/2000/svg">
+            <path d="M17.64 9.20454C17.64 8.56636 17.5827 7.95272 17.4764 7.36363H9V10.845H13.8436C13.635 11.97 13.0009 12.9232 12.0477 13.5614V15.8195H15.9564C17.4382 14.4182 18.3418 12.2727 18.3418 9.20454H17.64Z" fill="#4285F4"/>
+            <path d="M9 18C11.43 18 13.467 17.1941 14.9564 15.8195L12.0477 13.5614C11.2418 14.1014 10.2109 14.4204 9 14.4204C6.65455 14.4204 4.67182 12.8373 3.96409 10.71H0.957275V13.0418C2.43818 15.9832 5.48182 18 9 18Z" fill="#34A853"/>
+            <path d="M3.96409 10.71C3.78409 10.17 3.68182 9.59318 3.68182 9C3.68182 8.40682 3.78409 7.83 3.96409 7.29V4.95818H0.957273C0.347727 6.17318 0 7.54773 0 9C0 10.4523 0.347727 11.8268 0.957273 13.0418L3.96409 10.71Z" fill="#FBBC05"/>
+            <path d="M9 3.57955C10.3218 3.57955 11.5077 4.03364 12.4405 4.92545L15.0218 2.34409C13.4632 0.891818 11.4259 0 9 0C5.48182 0 2.43818 2.01682 0.957275 4.95818L3.96409 7.29C4.67182 5.16273 6.65455 3.57955 9 3.57955Z" fill="#EA4335"/>
+          </svg>
+          Google
+        </button>
+      </div>
+
+      <!-- Footer -->
+      <p class="auth-footer-text">
+        Don't have an account?
+        <a href="/signup/" class="auth-link">Sign up</a>
+      </p>
     </div>
+  </div>
+</main>
 
-    <script>
-        const API_ENDPOINT = '{{ api_endpoint }}';
-        const NEXT_URL = '{{ next_url }}';
+<style>
+.auth-page {
+  min-height: calc(100vh - 200px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--spacing-8) var(--spacing-4);
+  background: linear-gradient(135deg, #f5f7fa 0%, #c3cfe2 100%);
+  position: relative;
+  overflow: hidden;
+}
 
-        function togglePassword() {
-            const passwordInput = document.getElementById('password');
-            const toggleBtn = document.querySelector('.password-toggle-btn');
-            
-            if (passwordInput.type === 'password') {
-                passwordInput.type = 'text';
-                toggleBtn.textContent = 'Hide';
+.auth-page::before {
+  content: '';
+  position: absolute;
+  top: -50%;
+  right: -50%;
+  width: 200%;
+  height: 200%;
+  background: radial-gradient(circle, rgba(59, 130, 246, 0.1) 0%, transparent 70%);
+  animation: pulse 20s ease-in-out infinite;
+}
+
+@keyframes pulse {
+  0%, 100% { transform: scale(1); opacity: 0.5; }
+  50% { transform: scale(1.1); opacity: 0.8; }
+}
+
+.auth-container {
+  width: 100%;
+  max-width: 440px;
+  position: relative;
+  z-index: 1;
+}
+
+.auth-card {
+  background: var(--color-bg-primary);
+  border-radius: 24px;
+  padding: var(--spacing-8) var(--spacing-6);
+  box-shadow: 0 20px 25px -5px rgba(0, 0, 0, 0.1), 0 10px 10px -5px rgba(0, 0, 0, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.8);
+  backdrop-filter: blur(10px);
+  animation: slideUp 0.4s ease-out;
+}
+
+@keyframes slideUp {
+  from {
+    opacity: 0;
+    transform: translateY(20px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.auth-header {
+  text-align: center;
+  margin-bottom: var(--spacing-8);
+}
+
+.auth-logo {
+  display: inline-flex;
+  margin-bottom: var(--spacing-4);
+  animation: float 3s ease-in-out infinite;
+}
+
+@keyframes float {
+  0%, 100% { transform: translateY(0px); }
+  50% { transform: translateY(-10px); }
+}
+
+.auth-title {
+  font-size: 28px;
+  font-weight: 700;
+  color: var(--color-text-primary);
+  margin-bottom: var(--spacing-2);
+  letter-spacing: -0.02em;
+}
+
+.auth-subtitle {
+  font-size: var(--font-size-base);
+  color: var(--color-text-secondary);
+  margin: 0;
+}
+
+.auth-alert {
+  display: none;
+  padding: var(--spacing-3) var(--spacing-4);
+  border-radius: var(--radius-md);
+  font-size: var(--font-size-sm);
+  margin-bottom: var(--spacing-4);
+  border-left: 4px solid;
+  animation: slideDown 0.3s ease-out;
+}
+
+@keyframes slideDown {
+  from {
+    opacity: 0;
+    transform: translateY(-10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.auth-alert.show {
+  display: block;
+}
+
+.auth-alert-error {
+  background: #fef2f2;
+  color: var(--color-error);
+  border-color: var(--color-error);
+}
+
+.auth-alert-success {
+  background: #f0fdf4;
+  color: var(--color-success);
+  border-color: var(--color-success);
+}
+
+.auth-form {
+  margin-bottom: var(--spacing-6);
+}
+
+.form-group {
+  margin-bottom: var(--spacing-5);
+}
+
+.form-label {
+  display: block;
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-semibold);
+  color: var(--color-text-primary);
+  margin-bottom: var(--spacing-2);
+}
+
+.input-wrapper {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.input-icon {
+  position: absolute;
+  left: var(--spacing-4);
+  color: var(--color-text-secondary);
+  pointer-events: none;
+  z-index: 1;
+}
+
+.form-input {
+  width: 100%;
+  padding: var(--spacing-3) var(--spacing-4) var(--spacing-3) 48px;
+  border: 2px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  font-size: var(--font-size-base);
+  background: var(--color-bg-primary);
+  color: var(--color-text-primary);
+  transition: all var(--transition-base);
+  font-family: inherit;
+}
+
+.form-input:focus {
+  outline: none;
+  border-color: var(--color-primary);
+  box-shadow: 0 0 0 4px rgba(59, 130, 246, 0.1);
+}
+
+.form-input::placeholder {
+  color: var(--color-text-tertiary);
+}
+
+.password-toggle-btn {
+  position: absolute;
+  right: var(--spacing-4);
+  background: none;
+  border: none;
+  color: var(--color-text-secondary);
+  cursor: pointer;
+  padding: var(--spacing-2);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: color var(--transition-base);
+  z-index: 1;
+}
+
+.password-toggle-btn:hover {
+  color: var(--color-text-primary);
+}
+
+.form-options {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: var(--spacing-6);
+  font-size: var(--font-size-sm);
+}
+
+.checkbox-label {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-2);
+  cursor: pointer;
+  color: var(--color-text-secondary);
+  user-select: none;
+}
+
+.checkbox-label input[type="checkbox"] {
+  width: 18px;
+  height: 18px;
+  cursor: pointer;
+  accent-color: var(--color-primary);
+}
+
+.forgot-password-link {
+  color: var(--color-primary);
+  text-decoration: none;
+  font-weight: var(--font-weight-medium);
+  transition: color var(--transition-base);
+}
+
+.forgot-password-link:hover {
+  color: var(--color-primary-dark);
+  text-decoration: underline;
+}
+
+.auth-submit {
+  width: 100%;
+  padding: var(--spacing-4);
+  font-size: var(--font-size-base);
+  font-weight: var(--font-weight-semibold);
+  border-radius: var(--radius-lg);
+  transition: all var(--transition-base);
+  box-shadow: 0 4px 6px -1px rgba(59, 130, 246, 0.3);
+}
+
+.auth-submit:hover:not(:disabled) {
+  transform: translateY(-2px);
+  box-shadow: 0 6px 12px -2px rgba(59, 130, 246, 0.4);
+}
+
+.auth-submit:active:not(:disabled) {
+  transform: translateY(0);
+}
+
+.auth-divider {
+  display: flex;
+  align-items: center;
+  text-align: center;
+  margin: var(--spacing-6) 0;
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-sm);
+}
+
+.auth-divider::before,
+.auth-divider::after {
+  content: '';
+  flex: 1;
+  border-bottom: 1px solid var(--color-border);
+}
+
+.auth-divider span {
+  padding: 0 var(--spacing-4);
+}
+
+.social-login {
+  margin-bottom: var(--spacing-6);
+}
+
+.btn-social {
+  width: 100%;
+  padding: var(--spacing-3) var(--spacing-4);
+  background: var(--color-bg-primary);
+  border: 2px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  color: var(--color-text-primary);
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-medium);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--spacing-2);
+  cursor: pointer;
+  transition: all var(--transition-base);
+}
+
+.btn-social:hover:not(:disabled) {
+  border-color: var(--color-primary);
+  background: var(--color-primary-light);
+  color: var(--color-primary);
+}
+
+.btn-social:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.auth-footer-text {
+  text-align: center;
+  font-size: var(--font-size-sm);
+  color: var(--color-text-secondary);
+  margin: 0;
+}
+
+.auth-link {
+  color: var(--color-primary);
+  text-decoration: none;
+  font-weight: var(--font-weight-semibold);
+  margin-left: var(--spacing-1);
+  transition: color var(--transition-base);
+}
+
+.auth-link:hover {
+  color: var(--color-primary-dark);
+  text-decoration: underline;
+}
+
+/* Mobile adjustments */
+@media (max-width: 640px) {
+  .auth-page {
+    padding: var(--spacing-4);
+    min-height: calc(100vh - 120px);
+  }
+
+  .auth-card {
+    padding: var(--spacing-6) var(--spacing-4);
+    border-radius: 20px;
+  }
+
+  .auth-title {
+    font-size: 24px;
+  }
+
+  .form-options {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: var(--spacing-3);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .auth-card,
+  .auth-alert,
+  .auth-logo {
+    animation: none;
+  }
+}
+</style>
+{% endblock %}
+
+{% block public_extra_js %}
+<script>
+  const API_ENDPOINT = '{{ api_endpoint }}';
+  const NEXT_URL = '{{ next_url }}';
+
+  function togglePassword() {
+    const passwordInput = document.getElementById('password');
+    const toggleBtn = document.querySelector('.password-toggle-btn');
+    const icon = toggleBtn.querySelector('svg');
+
+    if (passwordInput.type === 'password') {
+      passwordInput.type = 'text';
+      // Change icon to eye-off
+      icon.innerHTML = '<path d="M1 1l16 16M9 9l-4-4M7 7l-4-4M11 11l-4-4M13 13l-4-4M9 9s2-4 7-4 7 4 7 4-2 4-7 4-7-4-7-4z"/><path d="M9 9l-4-4"/><path d="M11 11l-4-4"/><path d="M13 13l-4-4"/>';
+    } else {
+      passwordInput.type = 'password';
+      // Change icon back to eye
+      icon.innerHTML = '<path d="M1 9s2-4 7-4 7 4 7 4-2 4-7 4-7-4-7-4z"/><circle cx="9" cy="9" r="2"/>';
+    }
+  }
+
+  function showError(message) {
+    const errorDiv = document.getElementById('errorMessage');
+    errorDiv.textContent = message;
+    errorDiv.classList.add('show');
+    document.getElementById('successMessage').classList.remove('show');
+  }
+
+  function showSuccess(message) {
+    const successDiv = document.getElementById('successMessage');
+    successDiv.textContent = message;
+    successDiv.classList.add('show');
+    document.getElementById('errorMessage').classList.remove('show');
+  }
+
+  function hideMessages() {
+    document.getElementById('errorMessage').classList.remove('show');
+    document.getElementById('successMessage').classList.remove('show');
+  }
+
+  function setLoading(loading) {
+    const submitButton = document.getElementById('submitButton');
+    const submitText = document.getElementById('submitText');
+    const submitSpinner = document.getElementById('submitSpinner');
+
+    submitButton.disabled = loading;
+    if (loading) {
+      submitText.style.display = 'none';
+      submitSpinner.style.display = 'inline-block';
+    } else {
+      submitText.style.display = 'inline';
+      submitSpinner.style.display = 'none';
+    }
+  }
+
+  document.getElementById('loginForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    hideMessages();
+
+    const email = document.getElementById('email').value.trim();
+    const password = document.getElementById('password').value;
+
+    if (!email || !password) {
+      showError('Please fill in all fields');
+      return;
+    }
+
+    setLoading(true);
+
+    try {
+      const response = await fetch(API_ENDPOINT, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ email, password }),
+      });
+
+      const data = await response.json();
+
+      if (!response.ok) {
+        throw new Error(data.error || data.message || data.detail || 'Login failed');
+      }
+
+      if (data.access_token) {
+        localStorage.setItem('access_token', data.access_token);
+        localStorage.setItem('refresh_token', data.refresh_token || '');
+        localStorage.setItem('token_expires_at', data.expires_at || '');
+        // Set cookie for server-side authentication
+        // Note: httpOnly cookies would be more secure but require server-side setting
+        const isSecure = window.location.protocol === 'https:';
+        const secureFlag = isSecure ? '; Secure' : '';
+        document.cookie = `access_token=${data.access_token}; path=/; max-age=86400; SameSite=Lax${secureFlag}`;
+      }
+
+      // Clean any token from current URL if present (security)
+      const urlParams = new URLSearchParams(window.location.search);
+      if (urlParams.has('token')) {
+        urlParams.delete('token');
+        const cleanUrl = window.location.pathname + (urlParams.toString() ? '?' + urlParams.toString() : '');
+        window.history.replaceState({}, document.title, cleanUrl);
+      }
+
+      showSuccess('Login successful! Redirecting...');
+
+      setTimeout(() => {
+        // Get tenant slug from response (preferred) or user metadata (fallback)
+        const tenantSlug = data.tenant_slug || (data.user?.user_metadata?.desired_slug);
+        
+        // Determine redirect URL
+        let redirectUrl = NEXT_URL || '/app/dashboard/';
+        redirectUrl = redirectUrl.split('?')[0].split('#')[0]; // Clean URL
+        
+        // If we have a tenant slug and we're not already on the tenant subdomain, redirect to tenant subdomain
+        if (tenantSlug) {
+          const currentHost = window.location.hostname;
+          const currentSubdomain = currentHost.split('.')[0];
+          
+          // Check if we're already on the tenant subdomain
+          if (currentSubdomain !== tenantSlug) {
+            // Handle localhost/127.0.0.1 specially
+            let platformDomain;
+            if (currentHost === 'localhost' || currentHost === '127.0.0.1') {
+              // For localhost, use the current hostname as-is (subdomains work on localhost)
+              platformDomain = currentHost;
             } else {
-                passwordInput.type = 'password';
-                toggleBtn.textContent = 'Show';
+              // Extract platform domain (everything after first dot)
+              platformDomain = currentHost.replace(/^[^.]+\./, '');
+              // If no dot found, fallback to current host
+              if (platformDomain === currentHost) {
+                platformDomain = currentHost;
+              }
             }
-        }
-
-        function showError(message) {
-            const errorDiv = document.getElementById('errorMessage');
-            errorDiv.textContent = message;
-            errorDiv.classList.add('show');
-            document.getElementById('successMessage').classList.remove('show');
-        }
-
-        function showSuccess(message) {
-            const successDiv = document.getElementById('successMessage');
-            successDiv.textContent = message;
-            successDiv.classList.add('show');
-            document.getElementById('errorMessage').classList.remove('show');
-        }
-
-        function hideMessages() {
-            document.getElementById('errorMessage').classList.remove('show');
-            document.getElementById('successMessage').classList.remove('show');
-        }
-
-        function setLoading(loading) {
-            const submitButton = document.getElementById('submitButton');
-            const submitText = document.getElementById('submitText');
-            const submitSpinner = document.getElementById('submitSpinner');
             
-            submitButton.disabled = loading;
-            if (loading) {
-                submitText.style.display = 'none';
-                submitSpinner.style.display = 'block';
-            } else {
-                submitText.style.display = 'inline';
-                submitSpinner.style.display = 'none';
-            }
+            // Preserve the port
+            const port = window.location.port ? `:${window.location.port}` : '';
+            
+            // Build tenant subdomain URL
+            const tenantUrl = `${window.location.protocol}//${tenantSlug}.${platformDomain}${port}${redirectUrl}`;
+            window.location.href = tenantUrl;
+            return;
+          }
         }
+        
+        // Otherwise, redirect normally (same domain)
+        window.location.href = redirectUrl;
+      }, 500);
 
-        document.getElementById('loginForm').addEventListener('submit', async (e) => {
-            e.preventDefault();
-            hideMessages();
-
-            const email = document.getElementById('email').value.trim();
-            const password = document.getElementById('password').value;
-
-            if (!email || !password) {
-                showError('Please fill in all fields');
-                return;
-            }
-
-            setLoading(true);
-
-            try {
-                const response = await fetch(API_ENDPOINT, {
-                    method: 'POST',
-                    headers: {
-                        'Content-Type': 'application/json',
-                    },
-                    body: JSON.stringify({ email, password }),
-                });
-
-                const data = await response.json();
-
-                if (!response.ok) {
-                    throw new Error(data.error || data.message || data.detail || 'Login failed');
-                }
-
-                // Store tokens
-                if (data.access_token) {
-                    localStorage.setItem('access_token', data.access_token);
-                    localStorage.setItem('refresh_token', data.refresh_token || '');
-                    localStorage.setItem('token_expires_at', data.expires_at || '');
-                    
-                    // Also set a cookie for server-side access (optional, for future use)
-                    // The cookie will be sent with all requests automatically
-                    document.cookie = `access_token=${data.access_token}; path=/; max-age=86400; SameSite=Lax`;
-                }
-
-                showSuccess('Login successful! Redirecting...');
-
-                // Redirect after short delay
-                setTimeout(() => {
-                    // Include token in URL hash for initial page load (will be read by boss chat page)
-                    const redirectUrl = NEXT_URL || '/boss/';
-                    window.location.href = redirectUrl + (redirectUrl.includes('?') ? '&' : '?') + 'token=' + encodeURIComponent(data.access_token);
-                }, 500);
-
-            } catch (error) {
-                console.error('Login error:', error);
-                showError(error.message || 'Failed to sign in. Please check your credentials.');
-            } finally {
-                setLoading(false);
-            }
-        });
-    </script>
-</body>
-</html>
-
+    } catch (error) {
+      console.error('Login error:', error);
+      showError(error.message || 'Failed to sign in. Please check your credentials.');
+    } finally {
+      setLoading(false);
+    }
+  });
+</script>
+{% endblock %}

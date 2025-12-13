@@ -115,13 +115,27 @@ class SignInView(APIView):
             res = supabase.auth.sign_in_with_password(serializer.validated_data)
 
             session = res.session.model_dump()
+            user_data = res.user.model_dump()
+            
+            # Get tenant slug from TenantUser if user exists
+            tenant_slug = None
+            if res.user:
+                try:
+                    auth_user_id = uuid.UUID(res.user.id)
+                    tenant_user = TenantUser.objects.filter(auth_user_id=auth_user_id).select_related('tenant').first()
+                    if tenant_user:
+                        tenant_slug = tenant_user.tenant.slug
+                except (ValueError, TenantUser.DoesNotExist):
+                    pass
+            
             return Response(
                 {
                     'access_token': session['access_token'],
                     'refresh_token': session['refresh_token'],
                     'token_type': session['token_type'],
                     'expires_at': session['expires_at'],
-                    'user': res.user.model_dump(),
+                    'user': user_data,
+                    'tenant_slug': tenant_slug,  # Include tenant slug for redirect
                 }
             )
         except Exception as e:
@@ -399,12 +413,11 @@ class LoginPageView(TemplateView):
         # Get redirect URL from 'next' parameter
         next_url = self.request.GET.get('next', '')
         if not next_url and tenant:
-            # Default to boss chat page if on tenant subdomain
-            next_url = '/boss/'
+            # Default to app dashboard if on tenant subdomain
+            next_url = '/app/dashboard/'
         elif not next_url:
-            # On main site, redirect to login page (user should access via their subdomain)
-            # Or we could create a dashboard, but for now redirect to a helpful message
-            next_url = '/login/'
+            # On main site, default to dashboard instead of login to avoid redirect loops
+            next_url = '/app/dashboard/'
         
         context.update({
             'tenant': tenant,

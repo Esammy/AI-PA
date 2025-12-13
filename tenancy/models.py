@@ -276,7 +276,10 @@ class TenantAwareModel(TimeStampedModel):
 
 class TenantUser(TenantAwareModel):
     """
-    Representation of a Supabase-authenticated user within a tenant.
+    Representation of an authenticated user within a tenant.
+    
+    Supports both Supabase (legacy) and Django User (new) authentication.
+    During migration, auth_user_id is used for Supabase users, user is used for Django users.
     """
 
     ROLE_OWNER = "owner"
@@ -292,10 +295,25 @@ class TenantUser(TenantAwareModel):
     ]
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
-    auth_user_id = models.UUIDField(
-        help_text="Supabase auth user UUID",
-        unique=True,
+    
+    # Django User (new authentication method)
+    user = models.ForeignKey(
+        'auth.User',
+        on_delete=models.CASCADE,
+        null=True,
+        blank=True,
+        related_name='tenant_users',
+        help_text="Django User (new authentication method)",
     )
+    
+    # Supabase auth_user_id (legacy, kept for backward compatibility during migration)
+    auth_user_id = models.UUIDField(
+        help_text="Supabase auth user UUID (legacy, use user field for new users)",
+        unique=True,
+        null=True,
+        blank=True,
+    )
+    
     email = models.EmailField()
     full_name = models.CharField(max_length=255, blank=True)
     role = models.CharField(max_length=32, choices=ROLE_CHOICES, default=ROLE_MEMBER)
@@ -308,9 +326,21 @@ class TenantUser(TenantAwareModel):
         db_table = "tenant_users"
         unique_together = ("tenant", "email")
         ordering = ("email",)
+        constraints = [
+            models.CheckConstraint(
+                check=models.Q(user__isnull=False) | models.Q(auth_user_id__isnull=False),
+                name='tenant_user_has_auth_method',
+            ),
+        ]
 
     def __str__(self) -> str:
         return f"{self.email} ({self.tenant})"
+    
+    def get_auth_user_id(self) -> Optional[uuid.UUID]:
+        """Get the authentication user ID (Django User ID or Supabase auth_user_id)."""
+        if self.user:
+            return uuid.UUID(str(self.user.id))
+        return self.auth_user_id
 
 
 class AgentConfig(TenantAwareModel):

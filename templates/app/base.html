@@ -1,0 +1,738 @@
+{% extends 'base.html' %}
+{% load static %}
+
+{% comment %}
+App Shell Base Template
+Authenticated app experience with sidebar navigation and top bar.
+{% endcomment %}
+
+{% block body_class %}app-layout{% endblock %}
+
+{% block content %}
+<div class="app-wrapper">
+    <!-- Top Bar -->
+    <header class="app-topbar" role="banner">
+        <div class="topbar-content">
+            <!-- Left: Logo -->
+            <a href="{% url 'dashboard' %}" class="topbar-logo" aria-label="AI-PA Home">
+                <span class="logo-text">AI-PA</span>
+            </a>
+            
+            <!-- Center: Search (placeholder for future) -->
+            <div class="topbar-search">
+                <input type="search" 
+                       placeholder="Search..." 
+                       class="search-input"
+                       aria-label="Search"
+                       disabled>
+            </div>
+            
+            <!-- Right: Notifications & User Menu -->
+            <div class="topbar-actions">
+                <!-- Notifications (placeholder) -->
+                <button type="button" 
+                        class="topbar-icon-btn" 
+                        aria-label="Notifications"
+                        title="Notifications">
+                    <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor">
+                        <path d="M10 2a6 6 0 0 0-6 6v3.586l-.707.707A1 1 0 0 0 4 14h12a1 1 0 0 0 .707-1.707L16 11.586V8a6 6 0 0 0-6-6zM10 18a3 3 0 0 1-3-3h6a3 3 0 0 1-3 3z"/>
+                    </svg>
+                </button>
+                
+                <!-- User Menu -->
+                <div class="user-menu">
+                    <button type="button" 
+                            class="user-menu-trigger" 
+                            id="userMenuTrigger"
+                            aria-label="User menu"
+                            aria-expanded="false"
+                            aria-haspopup="true">
+                        <div class="user-avatar">
+                            {% if request.user and request.user.claims %}
+                                {% with email=request.user.claims.email|default:request.user.claims.user_metadata.email|default:"" %}
+                                    {{ email|first|upper|default:"U" }}
+                                {% endwith %}
+                            {% else %}
+                                U
+                            {% endif %}
+                        </div>
+                    </button>
+                    <div class="user-menu-dropdown" id="userMenuDropdown" aria-hidden="true">
+                        <div class="user-menu-header">
+                            {% if request.user and request.user.claims %}
+                                <div class="user-name">
+                                    {{ request.user.claims.name|default:request.user.claims.user_metadata.full_name|default:request.user.claims.email|default:"User" }}
+                                </div>
+                                <div class="user-email">
+                                    {{ request.user.claims.email|default:request.user.claims.user_metadata.email|default:"" }}
+                                </div>
+                            {% endif %}
+                        </div>
+                        <div class="user-menu-items">
+                            <a href="{% url 'dashboard' %}" class="user-menu-item">
+                                <span>Dashboard</span>
+                            </a>
+                            <a href="{% url 'app:settings-profile' %}" class="user-menu-item">
+                                <span>Profile</span>
+                            </a>
+                            <a href="{% url 'app:settings-base' %}" class="user-menu-item">
+                                <span>Settings</span>
+                            </a>
+                            <hr class="user-menu-divider">
+                            <a href="/api/v1/auth/signout/" class="user-menu-item user-menu-item-danger" data-signout>
+                                <span>Sign Out</span>
+                            </a>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </header>
+    
+    <div class="app-container">
+        <!-- Sidebar Navigation -->
+        <aside class="app-sidebar" id="appSidebar" role="navigation" aria-label="Main navigation">
+            <button type="button" class="sidebar-toggle" id="sidebarToggle" aria-label="Toggle sidebar" title="Collapse sidebar">
+                <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor">
+                    <path d="M6 4l-4 6 4 6M14 4l4 6-4 6"/>
+                </svg>
+            </button>
+            <nav class="sidebar-nav">
+                <a href="{% url 'dashboard' %}" 
+                   class="nav-item {% if request.resolver_match.url_name == 'dashboard' %}nav-item-active{% endif %}"
+                   aria-label="Dashboard">
+                    <svg class="nav-icon" width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor">
+                        <path d="M3 10l7-7 7 7M3 10l7 7 7-7M3 10h14"/>
+                    </svg>
+                    <span class="nav-label">Dashboard</span>
+                </a>
+                
+                <a href="{% url 'app:chat' %}" 
+                   class="nav-item {% if request.resolver_match.url_name == 'chat' %}nav-item-active{% endif %}"
+                   aria-label="Boss Chat">
+                    <svg class="nav-icon" width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor">
+                        <path d="M2 5a2 2 0 0 1 2-2h7a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2H9l-3 3v-3H4a2 2 0 0 1-2-2V5z"/>
+                        <path d="M15 7v2a4 4 0 0 1-4 4H9.828l-1.766 1.767c.28.149.599.233.938.233h2l3 3v-3h2a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-2z"/>
+                    </svg>
+                    <span class="nav-label">Chat</span>
+                </a>
+                
+                <a href="{% url 'app:meetings' %}" 
+                   class="nav-item {% if request.resolver_match.url_name == 'meetings' %}nav-item-active{% endif %}"
+                   aria-label="Meetings">
+                    <svg class="nav-icon" width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor">
+                        <path d="M4 4h12v12H4zM4 4l6 6M10 10l6-6"/>
+                    </svg>
+                    <span class="nav-label">Meetings</span>
+                    <span class="nav-badge" style="display: none;">3</span>
+                </a>
+                
+                <a href="{% url 'app:settings-base' %}" 
+                   class="nav-item {% if 'settings' in request.resolver_match.url_name %}nav-item-active{% endif %}"
+                   aria-label="Settings">
+                    <svg class="nav-icon" width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor">
+                        <path d="M10 12a2 2 0 1 0 0-4 2 2 0 0 0 0 4z"/>
+                        <path d="M16.7 12.3a1 1 0 0 0 .3-.7v-1.2a1 1 0 0 0-.3-.7l-1.4-1.4a1 1 0 0 0-.7-.3h-1.2a1 1 0 0 1-.7-.3l-1.4-1.4a1 1 0 0 1-.3-.7V5.1a1 1 0 0 0-.3-.7L9.1 3a1 1 0 0 0-.7-.3H7.2a1 1 0 0 1-.7-.3L4.8 1a1 1 0 0 0-.7-.3H2.9a1 1 0 0 0-.7.3L.8 2.4a1 1 0 0 0-.3.7v1.2a1 1 0 0 0 .3.7l1.4 1.4a1 1 0 0 0 .7.3h1.2a1 1 0 0 1 .7.3l1.4 1.4a1 1 0 0 1 .3.7v1.2a1 1 0 0 0 .3.7l1.4 1.4a1 1 0 0 0 .7.3h1.2a1 1 0 0 1 .7.3l1.4 1.4a1 1 0 0 1 .3.7v1.2a1 1 0 0 0 .3.7l1.4 1.4a1 1 0 0 0 .7.3h1.2a1 1 0 0 0 .7-.3l1.4-1.4a1 1 0 0 0 .3-.7v-1.2a1 1 0 0 0-.3-.7l-1.4-1.4a1 1 0 0 0-.7-.3h-1.2a1 1 0 0 1-.7-.3l-1.4-1.4a1 1 0 0 1-.3-.7V5.1a1 1 0 0 0-.3-.7L9.1 3a1 1 0 0 0-.7-.3H7.2z"/>
+                    </svg>
+                    <span class="nav-label">Settings</span>
+                </a>
+            </nav>
+        </aside>
+        
+        <!-- Main Content Area -->
+        <main id="main-content" class="app-main" role="main">
+            {% block breadcrumbs %}{% endblock %}
+            {% block app_content %}{% endblock %}
+        </main>
+    </div>
+    
+    <!-- Mobile Menu Overlay -->
+    <div class="mobile-menu-overlay" id="mobileMenuOverlay" aria-hidden="true">
+        <nav class="mobile-menu-nav">
+            <button type="button" class="mobile-menu-close" aria-label="Close menu" data-mobile-menu-close>
+                <span>&times;</span>
+            </button>
+            <a href="{% url 'dashboard' %}" class="mobile-nav-item">Dashboard</a>
+            <a href="{% url 'app:chat' %}" class="mobile-nav-item">Chat</a>
+            <a href="{% url 'app:meetings' %}" class="mobile-nav-item">Meetings</a>
+            <a href="{% url 'app:settings-base' %}" class="mobile-nav-item">Settings</a>
+        </nav>
+    </div>
+    
+    <!-- Mobile Menu Toggle -->
+    <button type="button" 
+            class="mobile-menu-toggle" 
+            aria-label="Open menu"
+            aria-expanded="false"
+            data-mobile-menu-toggle>
+        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor">
+            <path d="M3 12h18M3 6h18M3 18h18"/>
+        </svg>
+    </button>
+</div>
+
+<style>
+/* App Layout Styles */
+.app-layout {
+  min-height: 100vh;
+  background: var(--color-bg-secondary);
+}
+
+.app-wrapper {
+  display: flex;
+  flex-direction: column;
+  min-height: 100vh;
+}
+
+/* Top Bar */
+.app-topbar {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: var(--topbar-height);
+  background: var(--color-bg-primary);
+  border-bottom: 1px solid var(--color-border);
+  z-index: var(--z-sticky);
+}
+
+.topbar-content {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 100%;
+  padding: 0 var(--spacing-4);
+  max-width: 100%;
+}
+
+.topbar-logo {
+  display: flex;
+  align-items: center;
+  font-size: var(--font-size-xl);
+  font-weight: var(--font-weight-bold);
+  color: var(--color-primary);
+  text-decoration: none;
+}
+
+.logo-text {
+  letter-spacing: -0.02em;
+}
+
+.topbar-search {
+  flex: 1;
+  max-width: 400px;
+  margin: 0 var(--spacing-8);
+}
+
+.search-input {
+  width: 100%;
+  height: 36px;
+  padding: var(--spacing-2) var(--spacing-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  font-size: var(--font-size-sm);
+  background: var(--color-bg-secondary);
+}
+
+.topbar-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-3);
+}
+
+.topbar-icon-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  border: none;
+  background: none;
+  color: var(--color-text-secondary);
+  cursor: pointer;
+  border-radius: var(--radius-md);
+  transition: all var(--transition-base);
+}
+
+.topbar-icon-btn:hover {
+  background: var(--color-bg-secondary);
+  color: var(--color-text-primary);
+}
+
+/* User Menu */
+.user-menu {
+  position: relative;
+}
+
+.user-menu-trigger {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  border: none;
+  background: none;
+  cursor: pointer;
+  border-radius: var(--radius-full);
+  transition: all var(--transition-base);
+}
+
+.user-menu-trigger:hover {
+  background: var(--color-bg-secondary);
+}
+
+.user-avatar {
+  width: 32px;
+  height: 32px;
+  border-radius: var(--radius-full);
+  background: var(--gradient-primary);
+  color: var(--color-text-inverse);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: var(--font-weight-semibold);
+  font-size: var(--font-size-sm);
+}
+
+.user-menu-dropdown {
+  position: absolute;
+  top: calc(100% + var(--spacing-2));
+  right: 0;
+  width: 240px;
+  background: var(--color-bg-primary);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-xl);
+  z-index: var(--z-dropdown);
+  display: none;
+}
+
+.user-menu-dropdown[aria-hidden="false"] {
+  display: block;
+  animation: fadeInDown var(--transition-base);
+}
+
+@keyframes fadeInDown {
+  from {
+    opacity: 0;
+    transform: translateY(-8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.user-menu-header {
+  padding: var(--spacing-4);
+  border-bottom: 1px solid var(--color-border);
+}
+
+.user-name {
+  font-weight: var(--font-weight-semibold);
+  color: var(--color-text-primary);
+  margin-bottom: var(--spacing-1);
+}
+
+.user-email {
+  font-size: var(--font-size-sm);
+  color: var(--color-text-secondary);
+}
+
+.user-menu-items {
+  padding: var(--spacing-2);
+}
+
+.user-menu-item {
+  display: block;
+  padding: var(--spacing-2) var(--spacing-3);
+  color: var(--color-text-primary);
+  text-decoration: none;
+  border-radius: var(--radius-md);
+  transition: all var(--transition-base);
+  font-size: var(--font-size-sm);
+}
+
+.user-menu-item:hover {
+  background: var(--color-bg-secondary);
+}
+
+.user-menu-item-danger {
+  color: var(--color-error);
+}
+
+.user-menu-item-danger:hover {
+  background: rgba(239, 68, 68, 0.1);
+}
+
+.user-menu-divider {
+  margin: var(--spacing-2) 0;
+  border: none;
+  border-top: 1px solid var(--color-border);
+}
+
+/* App Container */
+.app-container {
+  display: flex;
+  margin-top: var(--topbar-height);
+  min-height: calc(100vh - var(--topbar-height));
+}
+
+/* Sidebar */
+.app-sidebar {
+  position: fixed;
+  left: 0;
+  top: var(--topbar-height);
+  bottom: 0;
+  width: var(--sidebar-width);
+  background: var(--color-bg-primary);
+  border-right: 1px solid var(--color-border);
+  z-index: var(--z-fixed);
+  overflow-y: auto;
+  transition: width var(--transition-base);
+}
+
+.app-sidebar.collapsed {
+  width: 64px;
+}
+
+.sidebar-toggle {
+  position: absolute;
+  top: var(--spacing-4);
+  right: var(--spacing-2);
+  width: 32px;
+  height: 32px;
+  border: none;
+  background: var(--color-bg-secondary);
+  border-radius: var(--radius-md);
+  color: var(--color-text-secondary);
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: all var(--transition-base);
+  z-index: 1;
+}
+
+.sidebar-toggle:hover {
+  background: var(--color-primary);
+  color: var(--color-text-inverse);
+}
+
+.app-sidebar.collapsed .sidebar-toggle {
+  right: var(--spacing-1);
+}
+
+.app-sidebar.collapsed .sidebar-toggle svg {
+  transform: rotate(180deg);
+}
+
+.sidebar-nav {
+  padding: var(--spacing-4) 0;
+}
+
+.nav-item {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-3);
+  padding: var(--spacing-3) var(--spacing-4);
+  color: var(--color-text-secondary);
+  text-decoration: none;
+  transition: all var(--transition-base);
+  position: relative;
+  margin: 0 var(--spacing-2);
+  border-radius: var(--radius-md);
+}
+
+.nav-item:hover {
+  background: var(--color-bg-secondary);
+  color: var(--color-text-primary);
+}
+
+.nav-item-active {
+  background: var(--color-primary);
+  color: var(--color-text-inverse);
+}
+
+.nav-item-active::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 3px;
+  height: 60%;
+  background: var(--color-text-inverse);
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+}
+
+.nav-icon {
+  flex-shrink: 0;
+  width: 20px;
+  height: 20px;
+}
+
+.nav-label {
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-medium);
+  transition: opacity var(--transition-base);
+}
+
+.app-sidebar.collapsed .nav-label {
+  opacity: 0;
+  width: 0;
+  overflow: hidden;
+}
+
+.app-sidebar.collapsed .nav-item {
+  justify-content: center;
+  padding: var(--spacing-3);
+}
+
+.nav-badge {
+  margin-left: auto;
+  background: var(--color-error);
+  color: var(--color-text-inverse);
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-semibold);
+  padding: var(--spacing-1) var(--spacing-2);
+  border-radius: var(--radius-full);
+  min-width: 20px;
+  text-align: center;
+}
+
+/* Main Content */
+.app-main {
+  flex: 1;
+  margin-left: var(--sidebar-width);
+  padding: var(--spacing-6);
+  min-width: 0;
+  transition: margin-left var(--transition-base);
+}
+
+.app-sidebar.collapsed ~ .app-main {
+  margin-left: 64px;
+}
+
+/* Mobile Menu */
+.mobile-menu-toggle {
+  display: none;
+  position: fixed;
+  bottom: var(--spacing-4);
+  right: var(--spacing-4);
+  width: 56px;
+  height: 56px;
+  border-radius: var(--radius-full);
+  background: var(--color-primary);
+  color: var(--color-text-inverse);
+  border: none;
+  box-shadow: var(--shadow-xl);
+  z-index: var(--z-fixed);
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.mobile-menu-overlay {
+  display: none;
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  background: rgba(0, 0, 0, 0.5);
+  z-index: var(--z-modal-backdrop);
+}
+
+.mobile-menu-overlay[aria-hidden="false"] {
+  display: block;
+}
+
+.mobile-menu-nav {
+  position: fixed;
+  top: 0;
+  left: 0;
+  bottom: 0;
+  width: 280px;
+  background: var(--color-bg-primary);
+  padding: var(--spacing-6);
+  overflow-y: auto;
+  z-index: var(--z-modal);
+  animation: slideInLeft var(--transition-base);
+}
+
+@keyframes slideInLeft {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(0);
+  }
+}
+
+.mobile-menu-close {
+  position: absolute;
+  top: var(--spacing-4);
+  right: var(--spacing-4);
+  width: 40px;
+  height: 40px;
+  border: none;
+  background: none;
+  font-size: var(--font-size-2xl);
+  color: var(--color-text-secondary);
+  cursor: pointer;
+  border-radius: var(--radius-md);
+}
+
+.mobile-menu-close:hover {
+  background: var(--color-bg-secondary);
+}
+
+.mobile-nav-item {
+  display: block;
+  padding: var(--spacing-4);
+  color: var(--color-text-primary);
+  text-decoration: none;
+  border-radius: var(--radius-md);
+  margin-bottom: var(--spacing-2);
+  font-weight: var(--font-weight-medium);
+}
+
+.mobile-nav-item:hover {
+  background: var(--color-bg-secondary);
+}
+
+/* Responsive */
+@media (max-width: 1024px) {
+  .app-sidebar {
+    display: none;
+  }
+  
+  .app-main {
+    margin-left: 0;
+  }
+  
+  .mobile-menu-toggle {
+    display: flex;
+  }
+  
+  .topbar-search {
+    display: none;
+  }
+}
+
+@media (max-width: 640px) {
+  .app-main {
+    padding: var(--spacing-4);
+  }
+  
+  .topbar-content {
+    padding: 0 var(--spacing-3);
+  }
+}
+</style>
+
+<script>
+// User menu toggle
+document.addEventListener('DOMContentLoaded', function() {
+  const userMenuTrigger = document.getElementById('userMenuTrigger');
+  const userMenuDropdown = document.getElementById('userMenuDropdown');
+  
+  if (userMenuTrigger && userMenuDropdown) {
+    userMenuTrigger.addEventListener('click', function(e) {
+      e.stopPropagation();
+      const isOpen = userMenuDropdown.getAttribute('aria-hidden') === 'false';
+      userMenuDropdown.setAttribute('aria-hidden', isOpen ? 'true' : 'false');
+      userMenuTrigger.setAttribute('aria-expanded', isOpen ? 'false' : 'true');
+    });
+    
+    // Close on outside click
+    document.addEventListener('click', function(e) {
+      if (!userMenuTrigger.contains(e.target) && !userMenuDropdown.contains(e.target)) {
+        userMenuDropdown.setAttribute('aria-hidden', 'true');
+        userMenuTrigger.setAttribute('aria-expanded', 'false');
+      }
+    });
+  }
+  
+  // Mobile menu toggle
+  const mobileMenuToggle = document.querySelector('[data-mobile-menu-toggle]');
+  const mobileMenuOverlay = document.getElementById('mobileMenuOverlay');
+  const mobileMenuClose = document.querySelector('[data-mobile-menu-close]');
+  
+  if (mobileMenuToggle && mobileMenuOverlay) {
+    mobileMenuToggle.addEventListener('click', function() {
+      mobileMenuOverlay.setAttribute('aria-hidden', 'false');
+      mobileMenuToggle.setAttribute('aria-expanded', 'true');
+      document.body.style.overflow = 'hidden';
+    });
+  }
+  
+  if (mobileMenuClose && mobileMenuOverlay) {
+    mobileMenuClose.addEventListener('click', function() {
+      mobileMenuOverlay.setAttribute('aria-hidden', 'true');
+      if (mobileMenuToggle) {
+        mobileMenuToggle.setAttribute('aria-expanded', 'false');
+      }
+      document.body.style.overflow = '';
+    });
+  }
+  
+  // Close mobile menu on overlay click
+  if (mobileMenuOverlay) {
+    mobileMenuOverlay.addEventListener('click', function(e) {
+      if (e.target === mobileMenuOverlay) {
+        mobileMenuOverlay.setAttribute('aria-hidden', 'true');
+        if (mobileMenuToggle) {
+          mobileMenuToggle.setAttribute('aria-expanded', 'false');
+        }
+        document.body.style.overflow = '';
+      }
+    });
+  }
+  
+  // Sign out handler
+  document.querySelectorAll('[data-signout]').forEach(btn => {
+    btn.addEventListener('click', function(e) {
+      e.preventDefault();
+      // Implement sign out logic
+      fetch('/api/v1/auth/signout/', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${localStorage.getItem('access_token')}`
+        },
+        body: JSON.stringify({
+          refresh_token: localStorage.getItem('refresh_token')
+        })
+      }).then(() => {
+        localStorage.removeItem('access_token');
+        localStorage.removeItem('refresh_token');
+        window.location.href = '/login/';
+      });
+    });
+  });
+  
+  // Sidebar toggle
+  const sidebar = document.getElementById('appSidebar');
+  const sidebarToggle = document.getElementById('sidebarToggle');
+  const appMain = document.querySelector('.app-main');
+  
+  if (sidebar && sidebarToggle) {
+    // Load saved preference
+    const savedState = localStorage.getItem('sidebarCollapsed');
+    if (savedState === 'true') {
+      sidebar.classList.add('collapsed');
+    }
+    
+    sidebarToggle.addEventListener('click', function() {
+      const isCollapsed = sidebar.classList.toggle('collapsed');
+      localStorage.setItem('sidebarCollapsed', isCollapsed ? 'true' : 'false');
+    });
+  }
+});
+</script>
+
+{% block app_extra_js %}{% endblock %}
+{% endblock %}
+

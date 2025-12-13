@@ -1,0 +1,173 @@
+{% extends 'app/base.html' %}
+{% load static %}
+
+{% block breadcrumbs %}
+<nav class="breadcrumbs" aria-label="Breadcrumb">
+    <a href="{% url 'app:dashboard' %}">Dashboard</a>
+    <span aria-hidden="true">/</span>
+    <span>Settings</span>
+</nav>
+{% endblock %}
+
+{% block app_content %}
+<div class="settings-layout">
+    <!-- Settings Navigation Sidebar -->
+    <aside class="settings-sidebar" role="navigation" aria-label="Settings navigation">
+        <nav class="settings-nav">
+            <a href="{% url 'app:settings-profile' %}" 
+               class="settings-nav-item {% if request.resolver_match.url_name == 'settings-profile' %}settings-nav-item-active{% endif %}">
+                <svg class="settings-nav-icon" width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor">
+                    <path d="M10 10a3 3 0 1 0 0-6 3 3 0 0 0 0 6z"/>
+                    <path d="M10 13c-2.67 0-8 1.34-8 4v1h16v-1c0-2.66-5.33-4-8-4z"/>
+                </svg>
+                <span>Profile</span>
+            </a>
+            
+            <a href="{% url 'app:settings-assistant' %}" 
+               class="settings-nav-item {% if request.resolver_match.url_name == 'settings-assistant' %}settings-nav-item-active{% endif %}">
+                <svg class="settings-nav-icon" width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor">
+                    <path d="M9 2a1 1 0 0 0-.8.4l-4 6a1 1 0 0 0 .1 1.4l4 3a1 1 0 0 0 1.4-.2L10 9l.3.6a1 1 0 0 0 1.4.2l4-3a1 1 0 0 0 .1-1.4l-4-6A1 1 0 0 0 11 2H9z"/>
+                    <path d="M3 13h14M3 17h14"/>
+                </svg>
+                <span>Assistant</span>
+            </a>
+            
+            <a href="{% url 'app:settings-integrations' %}" 
+               class="settings-nav-item {% if request.resolver_match.url_name == 'settings-integrations' %}settings-nav-item-active{% endif %}">
+                <svg class="settings-nav-icon" width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor">
+                    <path d="M13 2H3a1 1 0 0 0-1 1v14a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1V3a1 1 0 0 0-1-1z"/>
+                    <path d="M9 9h4M9 13h4M5 9h.01M5 13h.01"/>
+                </svg>
+                <span>Integrations</span>
+            </a>
+            
+            <a href="{% url 'app:settings-links' %}" 
+               class="settings-nav-item {% if request.resolver_match.url_name == 'settings-links' %}settings-nav-item-active{% endif %}">
+                <svg class="settings-nav-icon" width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor">
+                    <path d="M10 13a3 3 0 1 0 0-6 3 3 0 0 0 0 6z"/>
+                    <path d="M13.5 6.5L16 4M16 4l-2.5-2.5M16 4H8a3 3 0 0 0 0 6h8M4 10h8a3 3 0 0 1 0 6H4"/>
+                </svg>
+                <span>Links & API</span>
+            </a>
+        </nav>
+    </aside>
+    
+    <!-- Settings Content -->
+    <div class="settings-content-wrapper">
+        {% block settings_content %}
+        <div class="settings-container">
+            <h1 class="page-title">Settings</h1>
+            <p class="page-subtitle">Manage your account and preferences</p>
+            
+            <div class="settings-content">
+                <p>Select a category from the sidebar to get started.</p>
+            </div>
+        </div>
+        {% endblock %}
+    </div>
+</div>
+
+<style>
+.settings-layout {
+  display: flex;
+  gap: var(--spacing-6);
+  max-width: 1400px;
+  margin: 0 auto;
+  padding: var(--spacing-6);
+}
+
+.settings-sidebar {
+  flex-shrink: 0;
+  width: 240px;
+}
+
+.settings-nav {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-1);
+  background: var(--color-bg-primary);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  padding: var(--spacing-2);
+}
+
+.settings-nav-item {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-3);
+  padding: var(--spacing-3) var(--spacing-4);
+  border-radius: var(--radius-md);
+  color: var(--color-text-primary);
+  text-decoration: none;
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-medium);
+  transition: all var(--transition-fast);
+}
+
+.settings-nav-item:hover {
+  background: var(--color-bg-secondary);
+  color: var(--color-primary);
+}
+
+.settings-nav-item-active {
+  background: var(--color-primary-light);
+  color: var(--color-primary);
+}
+
+.settings-nav-icon {
+  flex-shrink: 0;
+}
+
+.settings-content-wrapper {
+  flex: 1;
+  min-width: 0;
+}
+
+.settings-container {
+  background: var(--color-bg-primary);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  padding: var(--spacing-6);
+}
+
+.page-title {
+  font-size: var(--heading-h2-size);
+  font-weight: var(--heading-h2-weight);
+  margin-bottom: var(--spacing-2);
+  color: var(--color-text-primary);
+}
+
+.page-subtitle {
+  font-size: var(--font-size-base);
+  color: var(--color-text-secondary);
+  margin-bottom: var(--spacing-8);
+}
+
+.settings-content {
+  margin-top: var(--spacing-6);
+}
+
+/* Mobile: Stack navigation as tabs */
+@media (max-width: 768px) {
+  .settings-layout {
+    flex-direction: column;
+    padding: var(--spacing-4);
+  }
+  
+  .settings-sidebar {
+    width: 100%;
+  }
+  
+  .settings-nav {
+    flex-direction: row;
+    overflow-x: auto;
+    padding: var(--spacing-2);
+  }
+  
+  .settings-nav-item {
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+}
+</style>
+{% endblock %}

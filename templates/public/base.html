@@ -1,0 +1,273 @@
+{% extends 'base.html' %}
+{% comment %}
+Public Layout Base Template
+For public-facing pages (landing, login, signup) without authentication.
+{% endcomment %}
+{% load static %}
+
+{% block body_class %}public-layout{% endblock %}
+
+{% block content %}
+<div class="public-wrapper">
+    <!-- Minimal Header -->
+    <header class="public-header" role="banner">
+        <div class="public-header-content">
+            <a href="/" class="public-logo" aria-label="AI-PA Home">
+                <span class="logo-text">AI-PA</span>
+            </a>
+            <nav class="public-nav">
+                <a href="/about/" class="nav-link">About</a>
+                <a href="/contact/" class="nav-link">Contact</a>
+                <a href="/login/" class="nav-link">Log In</a>
+                <a href="/signup/" class="nav-link nav-link-primary">Get Started</a>
+            </nav>
+        </div>
+    </header>
+    
+    <!-- Main Content -->
+    <main id="main-content" class="public-main" role="main">
+        {% block public_content %}{% endblock %}
+    </main>
+    
+    <!-- Footer -->
+    <footer class="public-footer" role="contentinfo">
+        <div class="footer-content">
+            <div class="footer-col">
+                <h3 class="footer-title">AI-PA</h3>
+                <p class="footer-description">The dual-interface scheduling assistant.</p>
+            </div>
+            <div class="footer-col">
+                <h4 class="footer-heading">Product</h4>
+                <a href="/#features" class="footer-link">Features</a>
+                <a href="/pricing/" class="footer-link">Pricing</a>
+                <a href="/docs/" class="footer-link">API</a>
+            </div>
+            <div class="footer-col">
+                <h4 class="footer-heading">Company</h4>
+                <a href="/about/" class="footer-link">About</a>
+                <a href="/contact/" class="footer-link">Contact</a>
+                <a href="/privacy/" class="footer-link">Privacy</a>
+            </div>
+            <div class="footer-col">
+                <h4 class="footer-heading">Resources</h4>
+                <a href="/docs/" class="footer-link">Documentation</a>
+                <a href="/blog/" class="footer-link">Blog</a>
+                <a href="/support/" class="footer-link">Support</a>
+            </div>
+        </div>
+        <div class="footer-copyright">
+            <p>&copy; 2025 AI Personal Assistant Platform. All rights reserved.</p>
+        </div>
+    </footer>
+</div>
+
+<style>
+/* Public Layout Styles */
+.public-layout {
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+}
+
+.public-wrapper {
+  display: flex;
+  flex-direction: column;
+  min-height: 100vh;
+}
+
+/* Public Header */
+.public-header {
+  position: sticky;
+  top: 0;
+  z-index: var(--z-sticky);
+  background: var(--color-bg-primary);
+  border-bottom: 1px solid var(--color-border);
+  transition: all var(--transition-base);
+}
+
+.public-header.scrolled {
+  box-shadow: var(--shadow-sm);
+}
+
+.public-header-content {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: var(--spacing-4) var(--spacing-6);
+  max-width: var(--container-max-width);
+  margin: 0 auto;
+  width: 100%;
+}
+
+.public-logo {
+  font-size: var(--font-size-xl);
+  font-weight: var(--font-weight-bold);
+  color: var(--color-primary);
+  text-decoration: none;
+  letter-spacing: -0.02em;
+}
+
+.public-nav {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-6);
+}
+
+.nav-link {
+  color: var(--color-text-secondary);
+  text-decoration: none;
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-medium);
+  transition: color var(--transition-base);
+}
+
+.nav-link:hover {
+  color: var(--color-text-primary);
+}
+
+.nav-link-primary {
+  background: var(--color-primary);
+  color: var(--color-text-inverse);
+  padding: var(--spacing-2) var(--spacing-4);
+  border-radius: var(--radius-md);
+  font-weight: var(--font-weight-semibold);
+}
+
+.nav-link-primary:hover {
+  background: var(--color-primary-dark);
+  color: var(--color-text-inverse);
+}
+
+/* Public Main */
+.public-main {
+  flex: 1;
+}
+
+/* Footer */
+.public-footer {
+  background: var(--color-bg-secondary);
+  border-top: 1px solid var(--color-border);
+  padding: var(--spacing-12) 0 var(--spacing-6);
+  margin-top: var(--spacing-16);
+}
+
+.footer-content {
+  max-width: var(--container-max-width);
+  margin: 0 auto;
+  padding: 0 var(--spacing-6);
+  display: grid;
+  grid-template-columns: 2fr 1fr 1fr 1fr;
+  gap: var(--spacing-8);
+  margin-bottom: var(--spacing-8);
+}
+
+.footer-col {
+  display: flex;
+  flex-direction: column;
+}
+
+.footer-title {
+  font-size: var(--font-size-xl);
+  font-weight: var(--font-weight-bold);
+  color: var(--color-primary);
+  margin-bottom: var(--spacing-2);
+}
+
+.footer-description {
+  font-size: var(--font-size-sm);
+  color: var(--color-text-secondary);
+  margin: 0;
+}
+
+.footer-heading {
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-semibold);
+  color: var(--color-text-primary);
+  margin-bottom: var(--spacing-3);
+}
+
+.footer-link {
+  font-size: var(--font-size-sm);
+  color: var(--color-text-secondary);
+  text-decoration: none;
+  margin-bottom: var(--spacing-2);
+  transition: color var(--transition-base);
+}
+
+.footer-link:hover {
+  color: var(--color-text-primary);
+}
+
+.footer-copyright {
+  max-width: var(--container-max-width);
+  margin: 0 auto;
+  padding: 0 var(--spacing-6);
+  text-align: center;
+  padding-top: var(--spacing-6);
+  border-top: 1px solid var(--color-border);
+}
+
+.footer-copyright p {
+  font-size: var(--font-size-sm);
+  color: var(--color-text-secondary);
+  margin: 0;
+}
+
+/* Responsive */
+@media (max-width: 1024px) {
+  .footer-content {
+    grid-template-columns: 1fr 1fr;
+    gap: var(--spacing-6);
+  }
+}
+
+@media (max-width: 640px) {
+  .public-header-content {
+    padding: var(--spacing-3) var(--spacing-4);
+  }
+  
+  .public-nav {
+    gap: var(--spacing-3);
+  }
+  
+  .nav-link {
+    font-size: var(--font-size-xs);
+  }
+  
+  .nav-link-primary {
+    padding: var(--spacing-1) var(--spacing-3);
+  }
+  
+  .footer-content {
+    grid-template-columns: 1fr;
+    gap: var(--spacing-6);
+  }
+  
+  .footer-copyright {
+    text-align: left;
+  }
+}
+</style>
+
+<script>
+// Sticky header on scroll
+document.addEventListener('DOMContentLoaded', function() {
+  const header = document.querySelector('.public-header');
+  if (header) {
+    let lastScroll = 0;
+    window.addEventListener('scroll', function() {
+      const currentScroll = window.pageYOffset;
+      if (currentScroll > 50) {
+        header.classList.add('scrolled');
+      } else {
+        header.classList.remove('scrolled');
+      }
+      lastScroll = currentScroll;
+    });
+  }
+});
+</script>
+
+{% block public_extra_js %}{% endblock %}
+{% endblock %}
+

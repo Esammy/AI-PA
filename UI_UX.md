@@ -750,3 +750,309 @@ This design specification follows modern SaaS patterns seen in:
 - Form validation library (React Hook Form, Formik, etc.)
 
 This specification should be treated as the source of truth for all UI/UX decisions. Any deviations should be documented and justified.
+
+---
+
+## Current UI/UX State & Corrections
+
+**⚠️ IMPORTANT**: This section documents the current implementation state and required corrections to align with the design specification above.
+
+### Current Inconsistencies Identified
+
+#### 1. Dashboard Content Misplacement
+**Issue**: The current dashboard (`/dashboard/` or `tenancy/templates/tenancy/dashboard.html`) displays:
+- Public booking page link
+- Boss chat page link  
+- API endpoints (Public Chat API, Boss Chat API)
+- Copy/preview functionality for links
+
+**Problem**: This content belongs in **Settings**, not Dashboard. Dashboard should show:
+- Overview statistics (meetings this week, upcoming today, etc.)
+- Quick actions (Start Chat, Record Meeting, Share Booking Link)
+- Recent activity feed
+- Upcoming meetings preview
+- Onboarding checklist
+
+**Current Location**: `tenancy/templates/tenancy/dashboard.html`  
+**Correct Location**: Should be moved to Settings → "Links & API" or "Developer Tools" section
+
+#### 2. Login Redirect Not Using Tenant Subdomain
+**Issue**: After successful login, users remain on the main domain (`platform.com`) instead of being redirected to their tenant subdomain (`{slug}.platform.com`).
+
+**Current Behavior**:
+- User logs in on `platform.com/login/`
+- Login succeeds, stores tokens
+- Redirects to `/app/dashboard/` on **same domain** (`platform.com/app/dashboard/`)
+- User sees dashboard but URL is wrong
+
+**Expected Behavior**:
+- User logs in on `platform.com/login/` (or `{slug}.platform.com/login/`)
+- Login succeeds, stores tokens
+- Extract `tenant_slug` from user metadata (JWT claims)
+- Redirect to `{slug}.platform.com/app/dashboard/`
+- If tenant not found, show error or tenant selection
+
+**Files Affected**:
+- `auth_accounts/templates/auth_accounts/login.html` (JavaScript redirect logic)
+- `auth_accounts/views.py` (LoginPageView context - sets `next_url` but doesn't construct tenant subdomain URL)
+
+#### 3. URL Structure Inconsistency
+**Issue**: Mixed URL patterns causing confusion:
+
+**Current State**:
+- Old pattern: `/dashboard/` - Works on both main domain and subdomain, uses standalone template
+- New pattern: `/app/dashboard/` - Should use app shell template, but routing may be inconsistent
+- Old template: `tenancy/templates/tenancy/dashboard.html` (standalone, no app shell)
+- New template: `templates/app/base.html` (app shell with sidebar navigation)
+- Meetings page: Uses new app shell correctly (`templates/app/meetings.html`)
+
+**Expected State**:
+- **Main domain**: Only marketing/auth pages (`/`, `/login/`, `/signup/`, `/docs/`)
+- **Tenant subdomain**: All authenticated routes under `/app/*`:
+  - `/app/dashboard/` - Overview dashboard
+  - `/app/chat/` - Boss chat
+  - `/app/meetings/` - Meeting minutes
+  - `/app/settings/*` - Settings pages
+- All `/app/*` routes must:
+  - Require authentication
+  - Use `templates/app/base.html` as base template
+  - Be accessed only on tenant subdomains (not main domain)
+
+#### 4. Template Architecture Inconsistency
+**Issue**: Two different template systems coexisting:
+
+**Current State**:
+- **Old system**: Standalone templates (e.g., `tenancy/templates/tenancy/dashboard.html`) with inline styles, no navigation
+- **New system**: App shell template (`templates/app/base.html`) with:
+  - Top bar (logo, search, user menu)
+  - Sidebar navigation (Dashboard, Chat, Meetings, Settings)
+  - Mobile menu
+  - Consistent styling using design tokens
+
+**Files Using Old System**:
+- `tenancy/templates/tenancy/dashboard.html` ❌
+- `tenancy/templates/tenancy/boss_chat_page.html` ❌ (should use app shell)
+- `tenancy/templates/tenancy/public_booking_page.html` ✅ (correct - public page, no auth)
+
+**Files Using New System**:
+- `templates/app/meetings.html` ✅
+- `templates/app/settings/*.html` ✅
+
+**Required Action**: Migrate all authenticated pages to use app shell template.
+
+#### 5. Navigation Inconsistency
+**Issue**: Dashboard doesn't have proper navigation to other sections.
+
+**Current State**:
+- Dashboard is standalone page with no navigation
+- Users can't easily navigate to Chat, Meetings, or Settings from Dashboard
+- No visual indication of current page/section
+
+**Expected State**:
+- Dashboard uses app shell with sidebar navigation
+- Active page highlighted in sidebar
+- Breadcrumbs for nested pages (e.g., Settings > Assistant)
+
+### Corrected UI/UX Flow
+
+#### Corrected Flow 1: Login & Redirect
+
+1. **User visits login page**
+   - Can be on `platform.com/login/` or `{slug}.platform.com/login/`
+   - Enters email and password
+   - Submits form
+
+2. **Authentication succeeds**
+   - API returns tokens + user data (including `tenant_id` in metadata)
+   - Frontend stores tokens in localStorage
+   - Frontend extracts `tenant_slug` from user metadata or makes API call to get tenant info
+
+3. **Redirect logic** (JavaScript in login template):
+   ```javascript
+   // After successful login
+   const userData = response.user;
+   const tenantSlug = userData.user_metadata?.tenant_slug || 
+                      userData.user_metadata?.desired_slug;
+   
+   if (tenantSlug) {
+     // Redirect to tenant subdomain
+     const platformDomain = window.location.hostname.replace(/^[^.]+\./, '');
+     const tenantUrl = `https://${tenantSlug}.${platformDomain}/app/dashboard/`;
+     window.location.href = tenantUrl;
+   } else {
+     // Fallback: show error or tenant selection
+     showError('Unable to determine your workspace. Please contact support.');
+   }
+   ```
+
+4. **User lands on tenant subdomain**
+   - URL: `{slug}.platform.com/app/dashboard/`
+   - Sees dashboard with app shell (sidebar, top bar)
+   - Can navigate to other sections
+
+#### Corrected Flow 2: Dashboard Structure
+
+**Dashboard Content** (`/app/dashboard/`):
+- **Header**: "Welcome back, [Name]!" with tenant name
+- **Stats Cards** (3-column grid):
+  - Meetings this week (count)
+  - Upcoming today (count with next meeting time)
+  - Booking requests pending (count)
+- **Quick Actions** (large action cards):
+  - "Start Boss Chat" → `/app/chat/`
+  - "Record Meeting" → `/app/meetings/`
+  - "Share Booking Link" → Opens modal with link + copy button
+  - "View Calendar" → External link to Google Calendar (if connected)
+- **Onboarding Checklist** (if incomplete):
+  - Connect calendar
+  - Set timezone
+  - Configure assistant
+- **Recent Activity**:
+  - Last 5 bookings
+  - Last 5 chat interactions
+- **Upcoming Meetings**:
+  - Next 3-5 meetings from calendar
+  - Time, title, participants
+  - "View all" link
+
+**Settings Content** (`/app/settings/links` or `/app/settings/api`):
+- **Public Booking Link**:
+  - Full URL with copy button
+  - Preview button (opens in new tab)
+  - QR code option (future)
+- **Boss Chat Link**:
+  - Full URL with copy button
+  - Open button
+- **API Endpoints** (collapsible section):
+  - Public Chat API: `POST /api/chat/public/`
+  - Boss Chat API: `POST /api/chat/boss/`
+  - Code examples (cURL, JavaScript, Python)
+  - Authentication instructions
+- **Webhooks** (future):
+  - Configure webhook URLs
+  - Event subscriptions
+
+#### Corrected Flow 3: URL Routing
+
+**Main Domain** (`platform.com`):
+```
+/                    → Landing page
+/login/              → Login page
+/signup/             → Signup page
+/docs/               → API documentation
+/about/               → About page
+/contact/             → Contact page
+/admin/               → Django admin
+```
+
+**Tenant Subdomain** (`{slug}.platform.com`):
+```
+/                    → Public booking page (anonymous, no auth)
+/login/              → Login page (redirects to /app/dashboard/ after login)
+/signup/             → Signup page (should redirect to main domain)
+/app/dashboard/      → Dashboard (authenticated, uses app shell)
+/app/chat/           → Boss chat (authenticated, uses app shell)
+/app/meetings/       → Meeting minutes (authenticated, uses app shell)
+/app/settings/       → Settings index (authenticated, uses app shell)
+/app/settings/profile → Profile settings
+/app/settings/assistant → Assistant configuration
+/app/settings/integrations → Integrations
+/app/settings/links  → Links & API (moved from dashboard)
+/boss/               → Legacy boss chat (should redirect to /app/chat/)
+```
+
+**Routing Rules**:
+- All `/app/*` routes require authentication
+- All `/app/*` routes must be on tenant subdomain (404 on main domain)
+- All `/app/*` routes use `templates/app/base.html`
+- Public booking page (`/`) works on tenant subdomain, no auth required
+- Legacy routes (`/dashboard/`, `/boss/`) should redirect to new routes
+
+### Implementation Checklist
+
+#### Phase 1: Fix Login Redirect
+- [ ] Update `auth_accounts/templates/auth_accounts/login.html` JavaScript
+- [ ] Add function to extract tenant slug from user metadata
+- [ ] Construct tenant subdomain URL and redirect
+- [ ] Handle error cases (no tenant found, multiple tenants)
+- [ ] Test redirect on both main domain and tenant subdomain login
+
+#### Phase 2: Migrate Dashboard
+- [ ] Create new dashboard template: `templates/app/dashboard.html`
+- [ ] Use `templates/app/base.html` as base
+- [ ] Implement stats cards (may need new API endpoints)
+- [ ] Implement quick actions
+- [ ] Implement onboarding checklist
+- [ ] Implement recent activity feed
+- [ ] Implement upcoming meetings preview
+- [ ] Update `tenancy/views.py` DashboardView to use new template
+- [ ] Update URL routing if needed
+
+#### Phase 3: Move Links/API to Settings
+- [ ] Create new settings page: `templates/app/settings/links.html`
+- [ ] Move booking link section from dashboard
+- [ ] Move boss chat link section from dashboard
+- [ ] Move API endpoints section from dashboard
+- [ ] Add to settings navigation
+- [ ] Update `tenancy/views.py` to create new view or extend settings views
+- [ ] Add route: `/app/settings/links/`
+
+#### Phase 4: Update URL Routing
+- [ ] Ensure all `/app/*` routes require authentication
+- [ ] Ensure all `/app/*` routes check for tenant subdomain
+- [ ] Add redirects for legacy routes:
+  - `/dashboard/` → `/app/dashboard/` (if authenticated and on subdomain)
+  - `/boss/` → `/app/chat/` (if authenticated and on subdomain)
+- [ ] Update all internal links to use new routes
+- [ ] Test all navigation flows
+
+#### Phase 5: Template Consistency
+- [ ] Audit all templates to identify which use old vs new system
+- [ ] Migrate boss chat page to use app shell (if not already)
+- [ ] Ensure all authenticated pages use app shell
+- [ ] Remove standalone dashboard template (after migration)
+- [ ] Update any hardcoded links in templates
+
+### Testing Checklist
+
+After implementing corrections, test:
+
+1. **Login Flow**:
+   - [ ] Login on main domain → redirects to tenant subdomain
+   - [ ] Login on tenant subdomain → stays on subdomain
+   - [ ] Login with invalid credentials → shows error
+   - [ ] Login with valid credentials → stores tokens, redirects correctly
+
+2. **Dashboard**:
+   - [ ] Dashboard shows on `{slug}.platform.com/app/dashboard/`
+   - [ ] Dashboard uses app shell (has sidebar, top bar)
+   - [ ] Dashboard shows stats, quick actions, recent activity
+   - [ ] Dashboard does NOT show API endpoints
+   - [ ] Quick actions navigate correctly
+
+3. **Settings**:
+   - [ ] Settings accessible from sidebar
+   - [ ] Links/API page shows booking link, boss chat link, API endpoints
+   - [ ] Copy buttons work
+   - [ ] Preview buttons work
+
+4. **Navigation**:
+   - [ ] All sidebar links work
+   - [ ] Active page highlighted in sidebar
+   - [ ] Mobile menu works
+   - [ ] Breadcrumbs show on nested pages
+
+5. **URL Structure**:
+   - [ ] `/app/*` routes require authentication
+   - [ ] `/app/*` routes return 404 on main domain
+   - [ ] Legacy routes redirect correctly
+   - [ ] Public booking page works on tenant subdomain
+
+### Notes
+
+- **Backward Compatibility**: Consider keeping legacy routes temporarily with redirects to help users transition
+- **Error Handling**: Ensure graceful error messages when tenant not found or user has no tenant
+- **Multi-Tenant Support**: If users can belong to multiple tenants, add tenant switcher in user menu
+- **Analytics**: Track which routes users access to identify migration success
+
+This section should be updated as corrections are implemented and new inconsistencies are discovered.

@@ -161,6 +161,7 @@ MIDDLEWARE = [
     'django.middleware.csrf.CsrfViewMiddleware',
     'django.contrib.auth.middleware.AuthenticationMiddleware',
     'tenancy.middleware.SubdomainTenantMiddleware',
+    'core.middleware.WebAuthenticationMiddleware',  # Authenticate web requests from cookies
     'tenancy.middleware.TenantMiddleware',
     'django.contrib.messages.middleware.MessageMiddleware',
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
@@ -171,7 +172,7 @@ ROOT_URLCONF = 'ai_assistant.urls'
 TEMPLATES = [
     {
         'BACKEND': 'django.template.backends.django.DjangoTemplates',
-        'DIRS': [],
+        'DIRS': [BASE_DIR / 'templates'],  # Project-level templates directory
         'APP_DIRS': True,
         'OPTIONS': {
             'context_processors': [
@@ -202,7 +203,9 @@ DATABASES = {
 
 REST_FRAMEWORK = {
     'DEFAULT_AUTHENTICATION_CLASSES': (
-        'core.authentication.SupabaseJWTAuthentication',
+        # Use dual authentication for gradual migration
+        # Supports both Django JWT (new) and Supabase JWT (legacy)
+        'core.django_jwt_auth.DualAuthentication',
     ),
     'DEFAULT_PERMISSION_CLASSES': (
         'rest_framework.permissions.IsAuthenticated',
@@ -239,6 +242,29 @@ SUPABASE_CONFIG = {
     'tenant_claim': env('SUPABASE_TENANT_CLAIM', default='tenant_id'),
     'jwt_secret': env('SUPABASE_JWT_SECRET', default='').strip() or None,
     'jwks_cache_timeout': timedelta(hours=12).total_seconds(),
+}
+
+# Django JWT Configuration (for migration from Supabase)
+# Default to True to avoid DNS issues - set to False only if you need Supabase
+USE_DJANGO_AUTH = env.bool('USE_DJANGO_AUTH', default=True)  # Default to Django auth to avoid DNS issues
+
+# Simple JWT Configuration
+SIMPLE_JWT = {
+    'ACCESS_TOKEN_LIFETIME': timedelta(hours=1),
+    'REFRESH_TOKEN_LIFETIME': timedelta(days=7),
+    'ROTATE_REFRESH_TOKENS': True,
+    'BLACKLIST_AFTER_ROTATION': True,
+    'UPDATE_LAST_LOGIN': True,
+    'ALGORITHM': 'HS256',
+    'SIGNING_KEY': SECRET_KEY,
+    'AUTH_HEADER_TYPES': ('Bearer',),
+    'AUTH_HEADER_NAME': 'HTTP_AUTHORIZATION',
+    'USER_ID_FIELD': 'id',
+    'USER_ID_CLAIM': 'user_id',
+    'AUTH_TOKEN_CLASSES': ('rest_framework_simplejwt.tokens.AccessToken',),
+    'TOKEN_TYPE_CLAIM': 'token_type',
+    'JTI_CLAIM': 'jti',
+    'TOKEN_USER_CLASS': 'rest_framework_simplejwt.models.TokenUser',
 }
 
 # LLM Provider Configuration
@@ -306,6 +332,14 @@ USE_TZ = True
 # https://docs.djangoproject.com/en/5.2/howto/static-files/
 
 STATIC_URL = 'static/'
+
+# Additional locations of static files
+STATICFILES_DIRS = [
+    BASE_DIR / 'static',  # Project-level static files (design system, etc.)
+]
+
+# Where static files are collected for production
+STATIC_ROOT = BASE_DIR / 'staticfiles'
 
 # Email backend
 if DEBUG:

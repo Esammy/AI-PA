@@ -1,0 +1,65 @@
+{% comment %}
+Badge Component
+Usage: {% include 'components/badge.html' with text="New" variant="success" %}
+Parameters:
+  - text: Badge text (required)
+  - variant: success, error, warning, info, neutral (default: neutral)
+  - size: sm, md (default: md)
+  - class: Additional CSS classes
+{% endcomment %}
+
+{% load static %}
+
+<span class="badge badge-{{ variant|default:'neutral' }} badge-{{ size|default:'md' }} {{ class|default:'' }}">
+  {{ text }}
+</span>
+
+<style>
+.badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: var(--font-weight-medium);
+  border-radius: var(--radius-full);
+  white-space: nowrap;
+}
+
+.badge-sm {
+  padding: var(--spacing-1) var(--spacing-2);
+  font-size: var(--font-size-xs);
+  line-height: 1;
+}
+
+.badge-md {
+  padding: var(--spacing-1) var(--spacing-3);
+  font-size: var(--font-size-sm);
+  line-height: 1.5;
+}
+
+/* Variants */
+.badge-success {
+  background: var(--color-success);
+  color: var(--color-text-inverse);
+}
+
+.badge-error {
+  background: var(--color-error);
+  color: var(--color-text-inverse);
+}
+
+.badge-warning {
+  background: var(--color-warning);
+  color: var(--color-text-inverse);
+}
+
+.badge-info {
+  background: var(--color-info);
+  color: var(--color-text-inverse);
+}
+
+.badge-neutral {
+  background: var(--color-gray-200);
+  color: var(--color-gray-700);
+}
+</style>
+

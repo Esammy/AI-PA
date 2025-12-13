@@ -10,20 +10,44 @@ from tenancy.mixins import TenantOwnerRequiredMixin
 class LandingPageView(TemplateView):
     """
     Marketing landing page for the main platform domain.
-
-    NOTE: On tenant subdomains, this view previously redirected to the
-    public booking page. If you want tenant roots to show the marketing
-    page instead, remove the redirect in dispatch().
+    
+    Always shows the landing page on the main domain (e.g., 127.0.0.1:8000),
+    regardless of authentication status. Only redirects to public booking
+    page if accessed on a tenant subdomain (e.g., slug.127.0.0.1:8000).
     """
 
     template_name = "marketing/landing_page.html"
 
     def dispatch(self, request, *args, **kwargs):
-        tenant = getattr(request, "tenant", None)
-        if tenant:
-            # If the request already resolved to a tenant (subdomain),
-            # route them straight to their public booking experience.
+        # Check if we're actually on a tenant subdomain (not just main domain)
+        # The SubdomainTenantMiddleware sets tenant_from_subdomain=True only when
+        # accessing via subdomain (e.g., slug.127.0.0.1:8000)
+        tenant_from_subdomain = getattr(request, "tenant_from_subdomain", False)
+        subdomain = getattr(request, "subdomain", None)
+        
+        # Also check hostname directly as a safeguard
+        host = request.get_host().lower()
+        if ':' in host:
+            host = host.split(':')[0]
+        
+        # Check if hostname indicates we're on a subdomain
+        # Main domains are: localhost, 127.0.0.1, and PLATFORM_DOMAIN
+        main_domains = {'localhost', '127.0.0.1'}
+        platform_domain = getattr(settings, 'PLATFORM_DOMAIN', '').lstrip('.').lower()
+        if platform_domain and platform_domain not in {'localhost', '127.0.0.1'}:
+            main_domains.add(platform_domain)
+        
+        # If hostname is exactly a main domain (no subdomain), always show landing page
+        if host in main_domains:
+            # We're on main domain - always show landing page regardless of auth status
+            return super().dispatch(request, *args, **kwargs)
+        
+        # If we have tenant_from_subdomain flag, we're on a subdomain - redirect to booking
+        if tenant_from_subdomain and subdomain:
+            # Redirect to the public booking page for this tenant
             return PublicBookingPageView.as_view()(request, *args, **kwargs)
+        
+        # Default: show landing page (shouldn't reach here for subdomains)
         return super().dispatch(request, *args, **kwargs)
 
     def get_context_data(self, **kwargs):
@@ -78,3 +102,16 @@ class MinutesPageView(TenantOwnerRequiredMixin, TemplateView):
             }
         )
         return context
+
+
+class ApiDocsView(TemplateView):
+    """
+    Public API documentation page at /docs.
+
+    Three-column layout:
+    - Left: Endpoint navigation
+    - Center: Endpoint documentation
+    - Right: Code examples
+    """
+
+    template_name = "marketing/api_docs.html"

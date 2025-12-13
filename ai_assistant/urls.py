@@ -17,7 +17,7 @@ Including another URLconf
 from django.contrib import admin
 from django.urls import path, include
 from core.views import AuthStatusView
-from marketing.views import LandingPageView, AboutPageView, ContactPageView, MinutesPageView
+from marketing.views import LandingPageView, AboutPageView, ContactPageView, MinutesPageView, ApiDocsView
 
 # Import tenant URL patterns and views
 from tenancy.urls import tenant_urlpatterns
@@ -52,11 +52,15 @@ urlpatterns.extend([
     path('login/', LoginPageView.as_view(), name='login'),
     path('signup/', SignupPageView.as_view(), name='signup'),
     # Phase 6: Dashboard (works on both main site and tenant subdomains)
+    # Keep old route for backward compatibility
     path('dashboard/', DashboardView.as_view(), name='dashboard'),
+    # New app routes (Phase 0: Foundation)
+    path('app/', include('tenancy.app_urls')),
     # General pages
     path('about/', AboutPageView.as_view(), name='about'),
     path('contact/', ContactPageView.as_view(), name='contact'),
-    # Minutes page (requires authentication)
+    path('docs/', ApiDocsView.as_view(), name='api-docs'),
+    # Minutes page (requires authentication) - keep for backward compatibility
     path('minutes/', MinutesPageView.as_view(), name='minutes-page'),
 ])
 

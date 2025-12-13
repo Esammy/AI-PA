@@ -1,0 +1,530 @@
+{% extends 'app/base.html' %}
+{% load static %}
+
+{% block app_content %}
+<div class="dashboard-container">
+    <div class="dashboard-header">
+        <h1 class="dashboard-greeting">
+            {{ greeting|default:"Good morning" }}, {{ user_name }}!
+        </h1>
+        <p class="dashboard-subtitle">Here's what's happening with your schedule today.</p>
+    </div>
+    
+    <!-- Quick Stats -->
+    <div class="dashboard-stats">
+        {% include 'components/card.html' with title="Meetings This Week" content="0" class="stat-card" %}
+        {% include 'components/card.html' with title="Upcoming Today" content="0" class="stat-card" %}
+        {% include 'components/card.html' with title="Pending Requests" content="0" class="stat-card" %}
+    </div>
+    
+    <!-- Quick Actions + Today Overview -->
+    <div class="dashboard-main-grid">
+        <div class="dashboard-actions">
+            <h2 class="section-title">Quick actions</h2>
+            <div class="actions-grid">
+                {% include 'components/card.html' with title="Share booking link" content="Get your public booking link to share with others." class="action-card" %}
+                {% include 'components/card.html' with title="Start boss chat" content="Chat with your AI assistant to manage your calendar." class="action-card" %}
+                {% include 'components/card.html' with title="Record a meeting" content="Start recording a meeting to generate minutes." class="action-card" %}
+            </div>
+        </div>
+
+        <!-- Today / Upcoming section -->
+        <div class="dashboard-today">
+            <div class="card card-md today-card">
+                <div class="card-header">
+                    <h4 class="card-title">Today at a glance</h4>
+                </div>
+                <div class="card-body">
+                    {% if upcoming_meetings %}
+                        <ul class="today-list">
+                            {% for meeting in upcoming_meetings %}
+                                <li class="today-item">
+                                    <div class="today-time">
+                                        {{ meeting.start_time|time:"H:i" }}
+                                    </div>
+                                    <div class="today-info">
+                                        <div class="today-title">
+                                            {{ meeting.title|default:"Meeting" }}
+                                        </div>
+                                        {% if meeting.attendee_summary %}
+                                            <div class="today-meta">
+                                                {{ meeting.attendee_summary }}
+                                            </div>
+                                        {% endif %}
+                                    </div>
+                                </li>
+                            {% endfor %}
+                        </ul>
+                    {% else %}
+                        <p class="today-empty">
+                            No upcoming meetings for today. Use boss chat to schedule one or block focus time.
+                        </p>
+                    {% endif %}
+                </div>
+            </div>
+        </div>
+    </div>
+    
+    <!-- Recent Activity -->
+    {% if recent_bookings or recent_chats %}
+    <div class="dashboard-activity">
+        <h2 class="section-title">Recent Activity</h2>
+        <div class="activity-grid">
+            {% if recent_bookings %}
+            <div class="activity-section">
+                <h3 class="activity-section-title">Recent Bookings</h3>
+                <ul class="activity-list">
+                    {% for booking in recent_bookings|slice:":5" %}
+                    <li class="activity-item">
+                        <div class="activity-icon booking-icon">📅</div>
+                        <div class="activity-content">
+                            <div class="activity-title">{{ booking.title|default:"New Booking" }}</div>
+                            <div class="activity-meta">{{ booking.created_at|timesince }} ago</div>
+                        </div>
+                    </li>
+                    {% endfor %}
+                </ul>
+                <a href="#" class="activity-view-all">View all bookings →</a>
+            </div>
+            {% endif %}
+            
+            {% if recent_chats %}
+            <div class="activity-section">
+                <h3 class="activity-section-title">Recent Chats</h3>
+                <ul class="activity-list">
+                    {% for chat in recent_chats|slice:":5" %}
+                    <li class="activity-item">
+                        <div class="activity-icon chat-icon">💬</div>
+                        <div class="activity-content">
+                            <div class="activity-title">{{ chat.preview|default:"Chat interaction" }}</div>
+                            <div class="activity-meta">{{ chat.created_at|timesince }} ago</div>
+                        </div>
+                    </li>
+                    {% endfor %}
+                </ul>
+                <a href="{% url 'app:chat' %}" class="activity-view-all">View all chats →</a>
+            </div>
+            {% endif %}
+        </div>
+    </div>
+    {% endif %}
+    
+    <!-- Onboarding Checklist -->
+    {% if not calendar_connected or not timezone_set or not assistant_configured %}
+    <div class="dashboard-onboarding">
+        <h2 class="section-title">Get Started</h2>
+        <div class="card card-md">
+            <div class="card-header">
+                <h4 class="card-title">Onboarding Checklist</h4>
+            </div>
+            <div class="card-body">
+                <div class="checklist">
+                    <div class="checklist-item {% if calendar_connected %}checklist-item-complete{% endif %}">
+                        <span class="checklist-icon">{% if calendar_connected %}✓{% else %}○{% endif %}</span>
+                        <span class="checklist-text">Connect Google Calendar</span>
+                        {% if not calendar_connected %}
+                            <a href="{% url 'app:settings-integrations' %}" class="checklist-action">Connect</a>
+                        {% endif %}
+                    </div>
+                    <div class="checklist-item {% if timezone_set %}checklist-item-complete{% endif %}">
+                        <span class="checklist-icon">{% if timezone_set %}✓{% else %}○{% endif %}</span>
+                        <span class="checklist-text">Set Timezone</span>
+                        {% if not timezone_set %}
+                            <a href="{% url 'app:settings-profile' %}" class="checklist-action">Set</a>
+                        {% endif %}
+                    </div>
+                    <div class="checklist-item {% if assistant_configured %}checklist-item-complete{% endif %}">
+                        <span class="checklist-icon">{% if assistant_configured %}✓{% else %}○{% endif %}</span>
+                        <span class="checklist-text">Configure Assistant</span>
+                        {% if not assistant_configured %}
+                            <a href="{% url 'app:settings-assistant' %}" class="checklist-action">Configure</a>
+                        {% endif %}
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+    {% endif %}
+    
+    <!-- Empty State (if no data) -->
+    {% if not upcoming_meetings and not recent_bookings and not recent_chats and calendar_connected and timezone_set and assistant_configured %}
+    <div class="dashboard-empty-state">
+        <div class="empty-state-illustration">
+            <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M6.75 3v2.25M17.25 3v2.25M3 18.75V7.5a2.25 2.25 0 012.25-2.25h13.5A2.25 2.25 0 0121 7.5v11.25m-18 0A2.25 2.25 0 005.25 21h13.5A2.25 2.25 0 0021 18.75m-18 0v-7.5A2.25 2.25 0 015.25 9h13.5A2.25 2.25 0 0121 11.25v7.5" />
+            </svg>
+        </div>
+        <h2 class="empty-state-title">Let's get you set up!</h2>
+        <p class="empty-state-description">Start by sharing your booking link or scheduling your first meeting.</p>
+        <div class="empty-state-actions">
+            <a href="{% url 'app:chat' %}" class="btn btn-primary">Connect Your Calendar</a>
+            <a href="{% url 'app:chat' %}" class="btn btn-secondary">Explore Features</a>
+        </div>
+    </div>
+    {% endif %}
+</div>
+
+<style>
+.dashboard-container {
+  max-width: 1200px;
+  margin: 0 auto;
+}
+
+.dashboard-header {
+  margin-bottom: var(--spacing-8);
+}
+
+.dashboard-greeting {
+  font-size: var(--heading-h1-size);
+  font-weight: var(--heading-h1-weight);
+  color: var(--color-text-primary);
+  margin-bottom: var(--spacing-2);
+}
+
+.dashboard-subtitle {
+  font-size: var(--font-size-lg);
+  color: var(--color-text-secondary);
+  margin: 0;
+}
+
+.dashboard-stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: var(--spacing-4);
+  margin-bottom: var(--spacing-8);
+}
+
+.dashboard-main-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.2fr) minmax(0, 0.8fr);
+  gap: var(--spacing-6);
+  margin-bottom: var(--spacing-8);
+}
+
+.stat-card {
+  text-align: center;
+}
+
+.stat-card .card-body {
+  font-size: var(--font-size-3xl);
+  font-weight: var(--font-weight-bold);
+  color: var(--color-primary);
+}
+
+.section-title {
+  font-size: var(--heading-h3-size);
+  font-weight: var(--heading-h3-weight);
+  margin-bottom: var(--spacing-4);
+  color: var(--color-text-primary);
+}
+
+.dashboard-actions {
+  margin-bottom: var(--spacing-8);
+}
+
+.actions-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+  gap: var(--spacing-4);
+}
+
+.action-card {
+  cursor: pointer;
+  transition: all var(--transition-base);
+}
+
+.action-card:hover {
+  transform: translateY(-2px);
+  box-shadow: var(--shadow-lg);
+}
+
+.dashboard-onboarding {
+  margin-bottom: var(--spacing-8);
+}
+
+.dashboard-today {
+  align-self: flex-start;
+}
+
+.today-card .card-body {
+  padding-top: 0;
+}
+
+.today-list {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-3);
+}
+
+.today-item {
+  display: grid;
+  grid-template-columns: 80px minmax(0, 1fr);
+  gap: var(--spacing-3);
+  align-items: flex-start;
+}
+
+.today-time {
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-medium);
+  color: var(--color-text-secondary);
+}
+
+.today-title {
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-medium);
+  color: var(--color-text-primary);
+}
+
+.today-meta {
+  font-size: var(--font-size-xs);
+  color: var(--color-text-secondary);
+  margin-top: var(--spacing-1);
+}
+
+.today-empty {
+  font-size: var(--font-size-sm);
+  color: var(--color-text-secondary);
+  margin: 0;
+  padding: var(--spacing-4);
+  text-align: center;
+  background: var(--color-bg-secondary);
+  border-radius: var(--radius-md);
+}
+
+/* Recent Activity */
+.dashboard-activity {
+  margin-bottom: var(--spacing-8);
+}
+
+.activity-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  gap: var(--spacing-6);
+}
+
+.activity-section {
+  background: var(--color-bg-primary);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  padding: var(--spacing-5);
+}
+
+.activity-section-title {
+  font-size: var(--font-size-lg);
+  font-weight: var(--font-weight-semibold);
+  color: var(--color-text-primary);
+  margin-bottom: var(--spacing-4);
+}
+
+.activity-list {
+  list-style: none;
+  padding: 0;
+  margin: 0 0 var(--spacing-4) 0;
+}
+
+.activity-item {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-3);
+  padding: var(--spacing-3);
+  border-radius: var(--radius-md);
+  transition: background 0.2s ease;
+}
+
+.activity-item:hover {
+  background: var(--color-bg-secondary);
+}
+
+.activity-icon {
+  width: 40px;
+  height: 40px;
+  border-radius: var(--radius-md);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 1.25rem;
+  flex-shrink: 0;
+}
+
+.booking-icon {
+  background: var(--color-primary-light);
+}
+
+.chat-icon {
+  background: #dbeafe;
+}
+
+.activity-content {
+  flex: 1;
+  min-width: 0;
+}
+
+.activity-title {
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-medium);
+  color: var(--color-text-primary);
+  margin-bottom: var(--spacing-1);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.activity-meta {
+  font-size: var(--font-size-xs);
+  color: var(--color-text-secondary);
+}
+
+.activity-view-all {
+  display: inline-block;
+  font-size: var(--font-size-sm);
+  color: var(--color-primary);
+  text-decoration: none;
+  font-weight: var(--font-weight-medium);
+  transition: color 0.2s ease;
+}
+
+.activity-view-all:hover {
+  color: var(--color-primary-dark);
+  text-decoration: underline;
+}
+
+/* Empty State */
+.dashboard-empty-state {
+  text-align: center;
+  padding: var(--spacing-12) var(--spacing-6);
+  background: var(--color-bg-secondary);
+  border-radius: var(--radius-xl);
+  border: 2px dashed var(--color-border);
+}
+
+.empty-state-illustration {
+  width: 120px;
+  height: 120px;
+  margin: 0 auto var(--spacing-6);
+  color: var(--color-text-secondary);
+  opacity: 0.5;
+}
+
+.empty-state-illustration svg {
+  width: 100%;
+  height: 100%;
+}
+
+.empty-state-title {
+  font-size: var(--heading-h2-size);
+  font-weight: var(--heading-h2-weight);
+  color: var(--color-text-primary);
+  margin-bottom: var(--spacing-2);
+}
+
+.empty-state-description {
+  font-size: var(--font-size-base);
+  color: var(--color-text-secondary);
+  margin-bottom: var(--spacing-6);
+  max-width: 400px;
+  margin-left: auto;
+  margin-right: auto;
+}
+
+.empty-state-actions {
+  display: flex;
+  gap: var(--spacing-3);
+  justify-content: center;
+  flex-wrap: wrap;
+}
+
+.checklist {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+
+.checklist-item {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-3);
+  padding: var(--spacing-3);
+  border-radius: var(--radius-md);
+  margin-bottom: var(--spacing-2);
+}
+
+.checklist-item:hover {
+  background: var(--color-bg-secondary);
+}
+
+.checklist-item-complete {
+  opacity: 0.7;
+}
+
+.checklist-icon {
+  width: 24px;
+  height: 24px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: var(--font-weight-bold);
+  color: var(--color-success);
+}
+
+.checklist-text {
+  flex: 1;
+  color: var(--color-text-primary);
+}
+
+.checklist-action {
+  color: var(--color-primary);
+  text-decoration: none;
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-medium);
+}
+
+.checklist-action:hover {
+  text-decoration: underline;
+}
+
+@media (max-width: 640px) {
+  .dashboard-stats,
+  .actions-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .dashboard-main-grid {
+    grid-template-columns: 1fr;
+  }
+}
+</style>
+
+<script>
+document.addEventListener('DOMContentLoaded', function() {
+  // Set greeting based on time
+  const hour = new Date().getHours();
+  let greeting = 'Good morning';
+  if (hour >= 12 && hour < 17) greeting = 'Good afternoon';
+  if (hour >= 17) greeting = 'Good evening';
+  
+  const greetingEl = document.querySelector('.dashboard-greeting');
+  if (greetingEl) {
+    greetingEl.textContent = `${greeting}, {{ user_name }}!`;
+  }
+  
+  // Make action cards clickable
+  document.querySelectorAll('.action-card').forEach(card => {
+    card.addEventListener('click', function() {
+      const title = this.querySelector('.card-title')?.textContent;
+      if (title === 'Share Booking Link') {
+        // Open booking link modal (to be implemented)
+        alert('Booking link modal coming soon!');
+      } else if (title === 'Start Boss Chat') {
+        window.location.href = '{% url "app:chat" %}';
+      } else if (title === 'Record Meeting') {
+        window.location.href = '{% url "app:meetings" %}';
+      }
+    });
+  });
+});
+</script>
+{% endblock %}
+

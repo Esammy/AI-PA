@@ -1,0 +1,76 @@
+"""
+Middleware for authenticating web requests using JWT tokens from cookies.
+"""
+import logging
+from django.utils.deprecation import MiddlewareMixin
+
+from core.authentication import SupabaseJWTAuthentication
+
+logger = logging.getLogger(__name__)
+
+
+class WebAuthenticationMiddleware(MiddlewareMixin):
+    """
+    Middleware that authenticates web requests (TemplateView) using JWT tokens from cookies.
+    
+    This allows TemplateView pages to access request.user just like APIView pages.
+    The token can be in:
+    1. Cookie: 'access_token'
+    2. Query parameter: 'token' (for initial redirects after login)
+    
+    This middleware sets the Authorization header from the cookie so that
+    SupabaseJWTAuthentication can authenticate the request.
+    
+    Security Note: Tokens should only come from cookies (httpOnly preferred) or
+    Authorization headers. Query parameters are supported as a fallback for legacy
+    redirects but should be cleaned from URLs immediately.
+    """
+    
+    def process_request(self, request):
+        """Set Authorization header from cookie/query param for web requests."""
+        # Skip if Authorization header already exists
+        if request.META.get('HTTP_AUTHORIZATION'):
+            return None
+        
+        # Try to get token from cookie first (preferred method)
+        token = request.COOKIES.get('access_token')
+        
+        # If not in cookie, try query parameter (legacy fallback - should be removed)
+        # This is a security risk but kept for backward compatibility
+        # TODO: Remove query parameter support once all redirects are fixed
+        if not token:
+            token = request.GET.get('token')
+            if token:
+                # Log warning about token in URL (security risk)
+                logger.warning(f"WebAuthenticationMiddleware: Token found in URL query parameter - this is insecure. URL: {request.path}")
+        
+        if not token:
+            # No token found
+            return None
+        
+        # Set Authorization header so SupabaseJWTAuthentication can use it
+        request.META['HTTP_AUTHORIZATION'] = f'Bearer {token}'
+        
+        # Now authenticate using the token
+        try:
+            auth = SupabaseJWTAuthentication()
+            result = auth.authenticate(request)
+            
+            if result:
+                user, token_payload = result
+                request.user = user
+                # Also set tenant_id if available
+                if hasattr(user, 'tenant_id'):
+                    request.tenant_id = user.tenant_id
+                logger.debug(f"WebAuthenticationMiddleware: Authenticated user from cookie/query param")
+            else:
+                # Token invalid or expired
+                logger.debug(f"WebAuthenticationMiddleware: Token found but authentication failed")
+                # Don't set request.user, let it remain None
+                
+        except Exception as e:
+            logger.warning(f"WebAuthenticationMiddleware: Error authenticating: {e}")
+            # Don't break the request, just leave user unauthenticated
+        
+        return None
+

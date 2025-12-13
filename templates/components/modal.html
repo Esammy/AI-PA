@@ -1,0 +1,218 @@
+{% comment %}
+Modal Component
+Usage: {% include 'components/modal.html' with id="myModal" title="Modal Title" %}
+Parameters:
+  - id: Modal ID (required)
+  - title: Modal title (optional)
+  - size: sm, md, lg, xl (default: md)
+  - close_button: true/false - Show close button (default: true)
+  - backdrop_close: true/false - Close on backdrop click (default: true)
+{% endcomment %}
+
+{% load static %}
+
+<div class="modal" id="{{ id }}" role="dialog" aria-modal="true" aria-labelledby="{{ id }}-title" aria-hidden="true">
+  <div class="modal-backdrop" {% if backdrop_close %}data-modal-close{% endif %}></div>
+  <div class="modal-container modal-{{ size|default:'md' }}">
+    <div class="modal-header">
+      {% if title %}
+        <h3 class="modal-title" id="{{ id }}-title">{{ title }}</h3>
+      {% endif %}
+      {% if close_button != False %}
+        <button type="button" class="modal-close" aria-label="Close modal" data-modal-close>
+          <span aria-hidden="true">&times;</span>
+        </button>
+      {% endif %}
+    </div>
+    <div class="modal-body">
+      {% block modal_content %}{% endblock %}
+    </div>
+    {% block modal_footer %}{% endblock %}
+  </div>
+</div>
+
+<style>
+.modal {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: var(--z-modal);
+  display: none;
+  align-items: center;
+  justify-content: center;
+  padding: var(--spacing-4);
+}
+
+.modal[aria-hidden="false"] {
+  display: flex;
+}
+
+.modal-backdrop {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  background: rgba(0, 0, 0, 0.5);
+  z-index: var(--z-modal-backdrop);
+}
+
+.modal-container {
+  position: relative;
+  z-index: var(--z-modal);
+  background: var(--color-bg-primary);
+  border-radius: var(--radius-2xl);
+  box-shadow: var(--shadow-2xl);
+  max-height: 90vh;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  animation: modalSlideIn var(--transition-slow);
+}
+
+@keyframes modalSlideIn {
+  from {
+    opacity: 0;
+    transform: translateY(-20px) scale(0.95);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.modal-sm {
+  max-width: 400px;
+}
+
+.modal-md {
+  max-width: 500px;
+}
+
+.modal-lg {
+  max-width: 800px;
+}
+
+.modal-xl {
+  max-width: 1200px;
+}
+
+.modal-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: var(--spacing-6);
+  border-bottom: 1px solid var(--color-border);
+}
+
+.modal-title {
+  margin: 0;
+  font-size: var(--heading-h3-size);
+  font-weight: var(--heading-h3-weight);
+  color: var(--color-text-primary);
+}
+
+.modal-close {
+  background: none;
+  border: none;
+  font-size: var(--font-size-2xl);
+  color: var(--color-text-secondary);
+  cursor: pointer;
+  padding: var(--spacing-2);
+  line-height: 1;
+  transition: color var(--transition-base);
+  border-radius: var(--radius-sm);
+}
+
+.modal-close:hover {
+  color: var(--color-text-primary);
+  background: var(--color-bg-secondary);
+}
+
+.modal-close:focus-visible {
+  outline: 2px solid var(--color-border-focus);
+  outline-offset: 2px;
+}
+
+.modal-body {
+  padding: var(--spacing-6);
+  overflow-y: auto;
+  flex: 1;
+}
+
+.modal-footer {
+  padding: var(--spacing-6);
+  border-top: 1px solid var(--color-border);
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--spacing-3);
+}
+
+@media (max-width: 640px) {
+  .modal {
+    padding: 0;
+  }
+  
+  .modal-container {
+    border-radius: var(--radius-xl) var(--radius-xl) 0 0;
+    max-height: 100vh;
+    height: 100vh;
+  }
+  
+  .modal-header,
+  .modal-body,
+  .modal-footer {
+    padding: var(--spacing-4);
+  }
+}
+</style>
+
+<script>
+// Modal functionality
+document.addEventListener('DOMContentLoaded', function() {
+  // Open modal
+  window.openModal = function(modalId) {
+    const modal = document.getElementById(modalId);
+    if (modal) {
+      modal.setAttribute('aria-hidden', 'false');
+      document.body.style.overflow = 'hidden';
+      // Focus first focusable element
+      const firstFocusable = modal.querySelector('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])');
+      if (firstFocusable) firstFocusable.focus();
+    }
+  };
+  
+  // Close modal
+  window.closeModal = function(modalId) {
+    const modal = document.getElementById(modalId);
+    if (modal) {
+      modal.setAttribute('aria-hidden', 'true');
+      document.body.style.overflow = '';
+    }
+  };
+  
+  // Close on backdrop click
+  document.querySelectorAll('[data-modal-close]').forEach(trigger => {
+    trigger.addEventListener('click', function() {
+      const modal = this.closest('.modal');
+      if (modal) {
+        closeModal(modal.id);
+      }
+    });
+  });
+  
+  // Close on Escape key
+  document.addEventListener('keydown', function(e) {
+    if (e.key === 'Escape') {
+      const openModal = document.querySelector('.modal[aria-hidden="false"]');
+      if (openModal) {
+        closeModal(openModal.id);
+      }
+    }
+  });
+});
+</script>
+

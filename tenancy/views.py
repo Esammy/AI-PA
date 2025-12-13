@@ -3,8 +3,9 @@ Views for tenancy app - Agent Configuration and Tenant Pages.
 """
 import pytz
 from django.conf import settings
-from django.shortcuts import render
+from django.shortcuts import render, redirect
 from django.views.generic import TemplateView
+from django.http import Http404
 from rest_framework import status
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import IsAuthenticated
@@ -492,30 +493,41 @@ def tenant_timezone(request):
             'timezone_name': tenant.get_timezone_string(),
         })
     
-    # PUT - update timezone
+    # PUT - update timezone and optionally company_name
     new_timezone = request.data.get('timezone', '').strip()
-    if not new_timezone:
+    company_name = request.data.get('company_name', '').strip()
+    
+    update_fields = []
+    
+    if new_timezone:
+        # Validate timezone
+        try:
+            pytz.timezone(new_timezone)
+        except pytz.UnknownTimeZoneError:
+            return Response(
+                {'error': f'Invalid timezone: {new_timezone}. Must be a valid IANA timezone identifier (e.g., "America/New_York", "Europe/London", "Asia/Tokyo").'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        tenant.timezone = new_timezone
+        update_fields.append('timezone')
+    
+    if company_name:
+        tenant.name = company_name
+        update_fields.append('name')
+    
+    if not update_fields:
         return Response(
-            {'error': 'timezone is required'},
+            {'error': 'Either timezone or company_name must be provided'},
             status=status.HTTP_400_BAD_REQUEST,
         )
     
-    # Validate timezone
-    try:
-        pytz.timezone(new_timezone)
-    except pytz.UnknownTimeZoneError:
-        return Response(
-            {'error': f'Invalid timezone: {new_timezone}. Must be a valid IANA timezone identifier (e.g., "America/New_York", "Europe/London", "Asia/Tokyo").'},
-            status=status.HTTP_400_BAD_REQUEST,
-        )
-    
-    tenant.timezone = new_timezone
-    tenant.save(update_fields=['timezone'])
+    tenant.save(update_fields=update_fields)
     
     return Response({
         'timezone': tenant.timezone,
         'timezone_name': tenant.get_timezone_string(),
-        'message': 'Timezone updated successfully',
+        'company_name': tenant.name,
+        'message': 'Settings updated successfully',
     })
 
 
@@ -570,28 +582,23 @@ class PublicBookingPageView(TemplateView):
 
 class BossChatPageView(TemplateView):
     """
-    Boss chat page for tenant subdomains.
+    Legacy boss chat page - redirects to /app/chat/
     
     URL: https://{tenant-slug}.yourplatform.com/boss/
-    Purpose: Chat interface for the tenant owner to manage their calendar
+    Purpose: Redirect to new app chat
     
-    Phase 5: Authentication is handled client-side via JWT token in localStorage.
-    The API endpoint (BossChatView) enforces authentication server-side.
+    This view is kept for backward compatibility but redirects to the new app structure.
     """
-    template_name = 'tenancy/boss_chat_page.html'
-    
     def dispatch(self, request, *args, **kwargs):
-        """Check that this is accessed on a tenant subdomain."""
+        """Redirect to new app chat."""
         tenant = getattr(request, 'tenant', None)
-        if not tenant:
-            from django.http import Http404
-            raise Http404("Boss chat page not found.")
         
-        # Note: We don't require authentication here because the token is in localStorage
-        # The API endpoint (BossChatView) will enforce authentication
-        # This allows the page to load, then JavaScript will use the token for API calls
+        # If on tenant subdomain, redirect to app chat
+        if tenant:
+            return redirect('app:chat')
         
-        return super().dispatch(request, *args, **kwargs)
+        # If on main site, return 404
+        raise Http404("Boss chat page not found.")
     
     def get_context_data(self, **kwargs):
         """Provide context data for the boss chat page template."""
@@ -634,6 +641,13 @@ class BossChatPageView(TemplateView):
             # The client should send the token in the Authorization header
             pass
         
+        # Check calendar connection
+        from tenancy.models import ServiceConnection
+        calendar_connected = ServiceConnection.objects.for_tenant(tenant).filter(
+            service_type=ServiceConnection.SERVICE_GOOGLE_CALENDAR,
+            is_active=True
+        ).exists()
+        
         context.update({
             'tenant': tenant,
             'user': user,
@@ -641,6 +655,7 @@ class BossChatPageView(TemplateView):
             'tenant_name': tenant.name,
             'user_email': user_email,
             'user_name': user_name or 'User',
+            'calendar_connected': calendar_connected,
             'api_endpoint': '/api/chat/boss/',
             'auth_token': auth_token,
             'page_title': f'Manage Your Calendar - {tenant.name}',
@@ -655,77 +670,44 @@ class BossChatPageView(TemplateView):
 
 class DashboardView(TemplateView):
     """
-    User dashboard showing tenant links and API endpoints.
+    Legacy dashboard view - redirects to /app/dashboard/
     
-    URL: /dashboard/ (on main site or tenant subdomain)
-    Purpose: Show user their booking page, boss chat, and API endpoints
+    URL: /dashboard/ (on tenant subdomain)
+    Purpose: Redirect to new app dashboard
     
-    Phase 6: Works on both main site and tenant subdomains.
-    On tenant subdomain: Shows tenant-specific links
-    On main site: User should access via their tenant subdomain
+    This view is kept for backward compatibility but redirects to the new app structure.
     """
-    template_name = 'tenancy/dashboard.html'
-    
     def dispatch(self, request, *args, **kwargs):
-        """Check that tenant exists if on subdomain."""
+        """Redirect to new app dashboard."""
         tenant = getattr(request, 'tenant', None)
         
-        # If on tenant subdomain, ensure tenant exists
-        # On main site, we can still show dashboard (user might need to log in)
-        if not tenant:
-            # Check if we're on a subdomain (not main site)
-            host = request.get_host().split(':')[0]  # Remove port
-            if host and '.' in host and host not in {'localhost', '127.0.0.1', 'www'}:
-                from django.http import Http404
-                raise Http404("Dashboard not found.")
+        # If on tenant subdomain, redirect to app dashboard
+        if tenant:
+            return redirect('app:dashboard')
         
-        return super().dispatch(request, *args, **kwargs)
-    
-    def get_context_data(self, **kwargs):
-        """Provide context data for the dashboard template."""
-        context = super().get_context_data(**kwargs)
-        tenant = getattr(self.request, 'tenant', None)
-        user = getattr(self.request, 'user', None)
-        
-        # If no tenant, show message to access via subdomain
-        if not tenant:
-            context.update({
-                'error': 'Please access dashboard via your tenant subdomain',
-                'tenant_name': 'Your Platform',
-                'user_name': 'User',
-                'booking_url': '',
-                'boss_chat_url': '',
-                'public_api_endpoint': '',
-                'boss_api_endpoint': '',
-                'page_title': 'Dashboard',
-            })
-            return context
-        
-        # Get user info (if available, but not required)
-        user_email = None
-        user_name = None
-        if user:
-            if hasattr(user, 'email'):
-                user_email = user.email
+        # If on main site, show error or redirect to login
+        # Check if user is authenticated
+        user = getattr(request, 'user', None)
+        if user and hasattr(user, 'is_authenticated') and user.is_authenticated:
+            # Try to get tenant from user metadata
             if hasattr(user, 'claims'):
-                user_email = user.claims.get('email') or user.claims.get('user_metadata', {}).get('email')
-                user_name = user.claims.get('name') or user.claims.get('user_metadata', {}).get('full_name') or user_email
+                user_metadata = user.claims.get('user_metadata', {})
+                tenant_slug = user_metadata.get('desired_slug') or user_metadata.get('tenant_slug')
+                if tenant_slug:
+                    # Construct tenant subdomain URL
+                    host = request.get_host().split(':')[0]
+                    port = request.get_port()
+                    protocol = 'https' if request.is_secure() else 'http'
+                    # Extract platform domain (everything after first dot)
+                    if '.' in host:
+                        import re
+                        platform_domain = re.sub(r'^[^.]+\.', '', host)
+                    else:
+                        platform_domain = host
+                    tenant_url = f"{protocol}://{tenant_slug}.{platform_domain}"
+                    if port and port not in [80, 443]:
+                        tenant_url += f":{port}"
+                    return redirect(f"{tenant_url}/app/dashboard/")
         
-        # Generate all tenant URLs (pass request to get correct protocol/port)
-        booking_url = tenant.get_booking_url(self.request)
-        boss_chat_url = tenant.get_boss_url(self.request)
-        api_base_url = tenant.get_api_base_url(self.request)
-        
-        context.update({
-            'tenant': tenant,
-            'tenant_name': tenant.name,
-            'tenant_slug': tenant.slug,
-            'user_email': user_email,
-            'user_name': user_name or tenant.name or 'User',
-            'booking_url': booking_url,
-            'boss_chat_url': boss_chat_url,
-            'public_api_endpoint': f'{api_base_url}chat/public/',
-            'boss_api_endpoint': f'{api_base_url}chat/boss/',
-            'page_title': f'Dashboard - {tenant.name}',
-        })
-        return context
+        # Otherwise, redirect to login
+        return redirect('login')
