@@ -8,7 +8,7 @@ from django.conf import settings
 from django.core.exceptions import PermissionDenied
 from django.http import HttpRequest, HttpResponse, HttpResponseNotFound
 
-from .models import Tenant
+from .models import Tenant, TenantUser
 
 logger = logging.getLogger(__name__)
 
@@ -102,13 +102,25 @@ class TenantMiddleware:
 
     Authentication layer sets ``request.tenant_id`` from the Supabase JWT.
     This middleware loads the corresponding ``Tenant`` instance, ensures the
-    tenant is active, and exposes it via ``request.tenant``. Unauthenticated
-    requests (e.g. Django admin) will simply have ``request.tenant`` set to
-    ``None``.
+    tenant is active, and exposes it via ``request.tenant``. 
+    
+    IMPORTANT: Only resolves tenant when:
+    1. We're on a tenant subdomain (tenant_from_subdomain is True), OR
+    2. We're accessing a route that requires a tenant (e.g., /app/*)
+    
+    For public pages on the main domain (landing page, login, signup), 
+    authenticated users can view them without requiring tenant resolution.
     """
 
     def __init__(self, get_response):
         self.get_response = get_response
+        # Routes that require tenant resolution (even on main domain)
+        self.tenant_required_paths = [
+            '/app/',
+            '/api/v1/agents/',
+            '/api/v1/tenancy/',
+            '/api/chat/',
+        ]
 
     def __call__(self, request: HttpRequest) -> HttpResponse:
         try:
@@ -122,15 +134,55 @@ class TenantMiddleware:
             request.tenant = None
         return self.get_response(request)
 
+    def _should_resolve_tenant(self, request: HttpRequest) -> bool:
+        """
+        Determine if we should attempt to resolve a tenant for this request.
+        
+        Returns True if:
+        1. We're on a tenant subdomain (tenant_from_subdomain is True), OR
+        2. The path requires a tenant (e.g., /app/* routes)
+        """
+        # If tenant already set by SubdomainTenantMiddleware, we should use it
+        if getattr(request, "tenant_from_subdomain", False):
+            return True
+        
+        # Check if path requires tenant
+        path = request.path
+        for required_path in self.tenant_required_paths:
+            if path.startswith(required_path):
+                return True
+        
+        # For all other paths on main domain, don't require tenant
+        return False
+
     def _get_tenant(self, request: HttpRequest) -> Optional[Tenant]:
+        # Only resolve tenant if we should (on subdomain or tenant-required route)
+        if not self._should_resolve_tenant(request):
+            # On main domain public pages, allow authenticated users without tenant
+            return None
+        
         tenant_external_id = getattr(request, "tenant_id", None)
         if not tenant_external_id:
+            # If no tenant_id but we have a user, try to get tenant from tenant_user
+            user = getattr(request, "user", None)
+            if user and hasattr(user, 'claims'):
+                # Try to get tenant_user from auth_user_id
+                tenant = self._get_tenant_from_user(user)
+                if tenant:
+                    return tenant
             return None
 
         try:
             tenant = Tenant.objects.by_external_id(tenant_external_id).get()
         except Tenant.DoesNotExist as exc:
             logger.warning(f"Tenant not found: {tenant_external_id}")
+            # If tenant_id from JWT doesn't match, try to get tenant from user
+            user = getattr(request, "user", None)
+            if user and hasattr(user, 'claims'):
+                tenant = self._get_tenant_from_user(user)
+                if tenant:
+                    logger.info(f"Using tenant from user instead of JWT tenant_id {tenant_external_id}")
+                    return tenant
             raise PermissionDenied("Tenant not registered") from exc
         except Exception as e:
             logger.error(f"Error looking up tenant {tenant_external_id}: {e}", exc_info=True)
@@ -150,3 +202,51 @@ class TenantMiddleware:
                 setattr(user, "tenant_id", tenant_external_id)
 
         return tenant
+    
+    def _get_tenant_from_user(self, user) -> Optional[Tenant]:
+        """
+        Get tenant from user by querying TenantUser.
+        This is a fallback when tenant_id in JWT doesn't match database.
+        """
+        try:
+            import uuid
+            # Extract user.id from JWT claims
+            user_id = user.claims.get('sub') or user.claims.get('user_id')
+            if not user_id:
+                return None
+            
+            auth_user_id = uuid.UUID(user_id)
+            
+            # Try to find TenantUser by auth_user_id
+            tenant_user = TenantUser.objects.filter(
+                auth_user_id=auth_user_id
+            ).select_related('tenant').first()
+            
+            if tenant_user and tenant_user.tenant:
+                return tenant_user.tenant
+            
+            # Fallback: Try to find by email if auth_user_id is None (data sync issue)
+            user_email = user.claims.get('email') or user.claims.get('user_metadata', {}).get('email')
+            if user_email:
+                tenant_user = TenantUser.objects.filter(
+                    email=user_email,
+                    is_active=True
+                ).select_related('tenant').first()
+                
+                if tenant_user and tenant_user.tenant:
+                    # Try to fix the sync issue by updating auth_user_id
+                    try:
+                        tenant_user.auth_user_id = auth_user_id
+                        tenant_user.save(update_fields=['auth_user_id'])
+                        logger.info(f"Fixed sync: Updated TenantUser {tenant_user.id} with auth_user_id {auth_user_id}")
+                    except Exception as e:
+                        logger.warning(f"Could not update TenantUser auth_user_id: {e}")
+                    
+                    return tenant_user.tenant
+                    
+        except (ValueError, TypeError, AttributeError) as e:
+            logger.debug(f"Could not get tenant from user: {e}")
+        except Exception as e:
+            logger.warning(f"Error getting tenant from user: {e}")
+        
+        return None

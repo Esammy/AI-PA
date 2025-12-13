@@ -62,14 +62,21 @@ class WebAuthenticationMiddleware(MiddlewareMixin):
                 # Also set tenant_id if available
                 if hasattr(user, 'tenant_id'):
                     request.tenant_id = user.tenant_id
-                logger.debug(f"WebAuthenticationMiddleware: Authenticated user from cookie/query param")
+                # tenant_user should be set by SupabaseJWTAuthentication
+                # but let's make sure it's available
+                if hasattr(request, 'tenant_user'):
+                    logger.debug(f"WebAuthenticationMiddleware: Authenticated user from cookie/query param with tenant_user")
+                else:
+                    logger.debug(f"WebAuthenticationMiddleware: Authenticated user from cookie/query param")
             else:
                 # Token invalid or expired
                 logger.debug(f"WebAuthenticationMiddleware: Token found but authentication failed")
                 # Don't set request.user, let it remain None
                 
         except Exception as e:
-            logger.warning(f"WebAuthenticationMiddleware: Error authenticating: {e}")
+            # Log the error but don't break the request
+            # This allows the page to load even if token is invalid
+            logger.debug(f"WebAuthenticationMiddleware: Error authenticating: {e}")
             # Don't break the request, just leave user unauthenticated
         
         return None

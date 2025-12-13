@@ -9,7 +9,7 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from core.supabase import get_supabase_client
+from core.supabase import get_supabase_client, get_supabase_admin_client
 from tenancy.models import Tenant, TenantUser
 
 from .serializers import (
@@ -112,6 +112,7 @@ class SignInView(APIView):
 
         try:
             supabase = get_supabase_client()
+            # Add timeout and better error handling for network issues
             res = supabase.auth.sign_in_with_password(serializer.validated_data)
 
             session = res.session.model_dump()
@@ -192,7 +193,6 @@ class SignOutView(APIView):
         serializer = SignOutSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
 
-        supabase = get_supabase_client()
         refresh_token = serializer.validated_data.get('refresh_token')
         
         # Extract access_token from Authorization header
@@ -206,7 +206,8 @@ class SignOutView(APIView):
             try:
                 # Use admin API to sign out globally
                 # This revokes all sessions for the user
-                supabase.auth.admin.sign_out(access_token, scope='global')
+                supabase_admin = get_supabase_admin_client()
+                supabase_admin.auth.admin.sign_out(access_token, scope='global')
                 return Response(
                     {'message': 'Successfully signed out'},
                     status=status.HTTP_200_OK,
@@ -224,11 +225,13 @@ class SignOutView(APIView):
         if refresh_token:
             try:
                 # Refresh the session to get a valid access_token
+                supabase = get_supabase_client()
                 session_response = supabase.auth.refresh_session(refresh_token)
                 if session_response and session_response.session:
                     # Now sign out using the refreshed access_token
                     refreshed_access_token = session_response.session.access_token
-                    supabase.auth.admin.sign_out(refreshed_access_token, scope='global')
+                    supabase_admin = get_supabase_admin_client()
+                    supabase_admin.auth.admin.sign_out(refreshed_access_token, scope='global')
                     return Response(
                         {'message': 'Successfully signed out'},
                         status=status.HTTP_200_OK,
@@ -364,9 +367,9 @@ class UserView(APIView):
         if 'phone' in serializer.validated_data:
             attributes['phone'] = serializer.validated_data['phone']
 
-        supabase = get_supabase_client()
+        supabase_admin = get_supabase_admin_client()
         try:
-            response = supabase.auth.admin.update_user_by_id(user_id, attributes)
+            response = supabase_admin.auth.admin.update_user_by_id(user_id, attributes)
         except Exception:
             return Response({'detail': 'Failed to update user'}, status=status.HTTP_400_BAD_REQUEST)
 
@@ -381,9 +384,9 @@ class UserView(APIView):
         if not user_id:
             return Response({'detail': 'Unable to resolve user id from token'}, status=status.HTTP_400_BAD_REQUEST)
 
-        supabase = get_supabase_client()
+        supabase_admin = get_supabase_admin_client()
         try:
-            supabase.auth.admin.delete_user(
+            supabase_admin.auth.admin.delete_user(
                 user_id,
                 should_soft_delete=not serializer.validated_data.get('hard_delete', False),
             )

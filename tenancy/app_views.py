@@ -18,6 +18,43 @@ class AppDashboardView(TenantOwnerRequiredMixin, TemplateView):
     template_name = 'app/dashboard.html'
     allowed_roles = [TenantUser.ROLE_OWNER, TenantUser.ROLE_ADMIN]
     
+    def dispatch(self, request, *args, **kwargs):
+        """Redirect to tenant subdomain if accessed on main domain."""
+        tenant = getattr(request, 'tenant', None)
+        tenant_user = getattr(request, 'tenant_user', None)
+        
+        # If no tenant but we have tenant_user, redirect to tenant subdomain
+        if not tenant and tenant_user and tenant_user.tenant:
+            tenant = tenant_user.tenant
+            # Build tenant subdomain URL
+            scheme = 'https' if request.is_secure() else 'http'
+            host = request.get_host()
+            if ':' in host:
+                host = host.split(':')[0]
+            port = f":{request.get_port()}" if request.get_port() not in (80, 443) else ''
+            
+            # For localhost, subdomains work directly
+            if host in ('localhost', '127.0.0.1'):
+                redirect_url = f"{scheme}://{tenant.slug}.{host}{port}/app/dashboard/"
+            else:
+                # For production, extract domain after first dot
+                parts = host.split('.')
+                if len(parts) > 1:
+                    domain = '.'.join(parts[1:])
+                else:
+                    domain = host
+                redirect_url = f"{scheme}://{tenant.slug}.{domain}{port}/app/dashboard/"
+            
+            from django.shortcuts import redirect
+            return redirect(redirect_url)
+        
+        # If no tenant and no tenant_user, redirect to login
+        if not tenant:
+            from django.shortcuts import redirect
+            return redirect('login')
+        
+        return super().dispatch(request, *args, **kwargs)
+    
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
         tenant = getattr(self.request, 'tenant', None)

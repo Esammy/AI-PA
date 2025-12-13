@@ -18,8 +18,13 @@ For public-facing pages (landing, login, signup) without authentication.
             <nav class="public-nav">
                 <a href="/about/" class="nav-link">About</a>
                 <a href="/contact/" class="nav-link">Contact</a>
-                <a href="/login/" class="nav-link">Log In</a>
-                <a href="/signup/" class="nav-link nav-link-primary">Get Started</a>
+                {% if is_authenticated and dashboard_url %}
+                    <a href="{{ dashboard_url }}" class="nav-link">Dashboard</a>
+                    <a href="/api/v1/auth/signout/" class="nav-link nav-link-primary" data-signout>Logout</a>
+                {% else %}
+                    <a href="/login/" class="nav-link">Log In</a>
+                    <a href="/signup/" class="nav-link nav-link-primary">Get Started</a>
+                {% endif %}
             </nav>
         </div>
     </header>
@@ -265,9 +270,70 @@ document.addEventListener('DOMContentLoaded', function() {
       lastScroll = currentScroll;
     });
   }
+  
+  // Ensure access_token cookie is set from localStorage if available
+  // This handles cases where cookie wasn't set properly or was cleared
+  const tokenFromStorage = localStorage.getItem('access_token');
+  const tokenFromCookie = document.cookie.split('; ').find(row => row.startsWith('access_token='));
+  
+  if (tokenFromStorage && !tokenFromCookie) {
+    // Set cookie from localStorage
+    const isSecure = window.location.protocol === 'https:';
+    const secureFlag = isSecure ? '; Secure' : '';
+    document.cookie = `access_token=${tokenFromStorage}; path=/; max-age=86400; SameSite=Lax${secureFlag}`;
+    
+    // Reload page to trigger authentication middleware
+    // Only reload once to avoid infinite loop
+    if (!sessionStorage.getItem('token_sync_done')) {
+      sessionStorage.setItem('token_sync_done', 'true');
+      window.location.reload();
+    }
+  }
 });
 </script>
 
-{% block public_extra_js %}{% endblock %}
+{% block public_extra_js %}
+<script>
+// Handle signout link
+document.addEventListener('DOMContentLoaded', function() {
+    const signoutLinks = document.querySelectorAll('[data-signout]');
+    signoutLinks.forEach(link => {
+        link.addEventListener('click', function(e) {
+            e.preventDefault();
+            const signoutUrl = this.getAttribute('href');
+            
+            // Call signout API
+            fetch(signoutUrl, {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'Authorization': 'Bearer ' + (localStorage.getItem('access_token') || '')
+                },
+                body: JSON.stringify({
+                    refresh_token: localStorage.getItem('refresh_token') || ''
+                })
+            }).then(() => {
+                // Clear tokens
+                localStorage.removeItem('access_token');
+                localStorage.removeItem('refresh_token');
+                localStorage.removeItem('token_expires_at');
+                
+                // Clear cookie
+                document.cookie = 'access_token=; path=/; expires=Thu, 01 Jan 1970 00:00:00 GMT';
+                
+                // Redirect to landing page
+                window.location.href = '/';
+            }).catch(err => {
+                console.error('Signout error:', err);
+                // Still redirect even if API call fails
+                localStorage.clear();
+                document.cookie = 'access_token=; path=/; expires=Thu, 01 Jan 1970 00:00:00 GMT';
+                window.location.href = '/';
+            });
+        });
+    });
+});
+</script>
+{% endblock %}
 {% endblock %}
 

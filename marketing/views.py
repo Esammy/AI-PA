@@ -53,12 +53,81 @@ class LandingPageView(TemplateView):
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
         platform_domain = getattr(settings, "PLATFORM_DOMAIN", "") or self.request.get_host()
+        
+        # Check if user is authenticated
+        user = getattr(self.request, 'user', None)
+        is_authenticated = user and hasattr(user, 'is_authenticated') and user.is_authenticated
+        
+        # Debug: Check if cookie is present
+        has_cookie = 'access_token' in self.request.COOKIES
+        if has_cookie and not is_authenticated:
+            import logging
+            logger = logging.getLogger(__name__)
+            logger.debug(f"LandingPageView: Cookie present but user not authenticated. Cookie: {bool(self.request.COOKIES.get('access_token'))}")
+        
+        # Get tenant_user if authenticated (set by authentication middleware)
+        tenant_user = getattr(self.request, 'tenant_user', None)
+        tenant = getattr(self.request, 'tenant', None)
+        
+        # If we have a user but no tenant_user, try to get it from the user
+        if user and is_authenticated and not tenant_user and hasattr(user, 'claims'):
+            import uuid
+            from tenancy.models import TenantUser
+            try:
+                user_id = user.claims.get('sub') or user.claims.get('user_id')
+                if user_id:
+                    auth_user_id = uuid.UUID(user_id)
+                    tenant_user = TenantUser.objects.filter(
+                        auth_user_id=auth_user_id
+                    ).select_related('tenant').first()
+                    if tenant_user:
+                        tenant = tenant_user.tenant
+            except Exception as e:
+                import logging
+                logger = logging.getLogger(__name__)
+                logger.debug(f"Could not get tenant_user from user: {e}")
+        
+        # If tenant_user exists but tenant wasn't resolved (we're on main domain),
+        # get the tenant from tenant_user
+        if tenant_user and not tenant:
+            tenant = tenant_user.tenant if hasattr(tenant_user, 'tenant') else None
+        
+        # Get dashboard URL if user is authenticated
+        # If we're on the main domain but user is authenticated, we need to redirect to their tenant subdomain
+        dashboard_url = None
+        if tenant_user and tenant:
+            # Build dashboard URL with tenant slug
+            # Get the base URL for the tenant subdomain
+            scheme = 'https' if self.request.is_secure() else 'http'
+            host = self.request.get_host()
+            
+            # Extract platform domain (everything after first dot, or use current host for localhost)
+            if ':' in host:
+                host = host.split(':')[0]
+            port = f":{self.request.get_port()}" if self.request.get_port() not in (80, 443) else ''
+            
+            # For localhost, subdomains work directly
+            if host in ('localhost', '127.0.0.1'):
+                dashboard_url = f"{scheme}://{tenant.slug}.{host}{port}/app/dashboard/"
+            else:
+                # For production, extract domain after first dot
+                parts = host.split('.')
+                if len(parts) > 1:
+                    domain = '.'.join(parts[1:])
+                else:
+                    domain = host
+                dashboard_url = f"{scheme}://{tenant.slug}.{domain}{port}/app/dashboard/"
+        
         context.update(
             {
                 "platform_domain": platform_domain,
                 "slug_check_url": reverse("tenancy:check-slug"),
                 "signup_url": reverse("signup"),
                 "login_url": reverse("login"),
+                "is_authenticated": is_authenticated,
+                "tenant_user": tenant_user,
+                "tenant": tenant,
+                "dashboard_url": dashboard_url,
             }
         )
         return context

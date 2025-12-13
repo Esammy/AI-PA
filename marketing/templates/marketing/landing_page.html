@@ -317,6 +317,32 @@ Authorization: Bearer your_token
             loginUrl: "{{ login_url|escapejs }}",
             platformDomain: "{{ platform_domain|escapejs }}"
         };
+        
+        // Sync token from localStorage to cookie if needed
+        // This ensures authentication works across tabs
+        (function() {
+            const tokenFromStorage = localStorage.getItem('access_token');
+            if (tokenFromStorage) {
+                // Check if cookie exists
+                const cookies = document.cookie.split('; ');
+                const hasCookie = cookies.some(cookie => cookie.startsWith('access_token='));
+                
+                if (!hasCookie) {
+                    // Set cookie from localStorage
+                    const isSecure = window.location.protocol === 'https:';
+                    const secureFlag = isSecure ? '; Secure' : '';
+                    document.cookie = `access_token=${tokenFromStorage}; path=/; max-age=86400; SameSite=Lax${secureFlag}`;
+                    
+                    // Reload once to trigger server-side authentication
+                    if (!sessionStorage.getItem('auth_sync_done')) {
+                        sessionStorage.setItem('auth_sync_done', 'true');
+                        setTimeout(() => {
+                            window.location.reload();
+                        }, 100);
+                    }
+                }
+            }
+        })();
     </script>
     <script src="{% static 'marketing/js/main.js' %}"></script>
 {% endblock %}

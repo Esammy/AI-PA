@@ -189,23 +189,29 @@ WSGI_APPLICATION = 'ai_assistant.wsgi.application'
 
 # Database
 # https://docs.djangoproject.com/en/5.2/ref/settings/#databases
+# This should point to PostgreSQL (NOT Supabase database)
+# Supabase is only used for authentication
 
 DATABASES = {
     'default': env.db_url(
         'DATABASE_URL', 
-        default=f'sqlite:///db.sqlite3'
+        default='postgresql://postgres:postgres@localhost:5432/aipa_db'
     )
-    # 'default': {
-    #     'ENGINE': 'django.db.backends.sqlite3',
-    #     'NAME': BASE_DIR / 'db.sqlite3',
-    # }
 }
+
+# Ensure we're using PostgreSQL
+if DATABASES['default']['ENGINE'] != 'django.db.backends.postgresql':
+    import logging
+    logger = logging.getLogger(__name__)
+    logger.warning(
+        f"⚠️  Database engine is {DATABASES['default']['ENGINE']}, but PostgreSQL is required. "
+        f"Please set DATABASE_URL to a PostgreSQL connection string."
+    )
 
 REST_FRAMEWORK = {
     'DEFAULT_AUTHENTICATION_CLASSES': (
-        # Use dual authentication for gradual migration
-        # Supports both Django JWT (new) and Supabase JWT (legacy)
-        'core.django_jwt_auth.DualAuthentication',
+        # Use Supabase JWT authentication
+        'core.authentication.SupabaseJWTAuthentication',
     ),
     'DEFAULT_PERMISSION_CLASSES': (
         'rest_framework.permissions.IsAuthenticated',
@@ -233,38 +239,48 @@ CACHES = {
 SESSION_COOKIE_DOMAIN = env('SESSION_COOKIE_DOMAIN', default=_default_cookie_domain(PLATFORM_DOMAIN))
 CSRF_COOKIE_DOMAIN = env('CSRF_COOKIE_DOMAIN', default=_default_cookie_domain(PLATFORM_DOMAIN))
 
+# Supabase Configuration
+# Supabase is used ONLY for authentication (login, signup, JWT tokens, password reset)
+# All business data (Tenants, Meetings, Bookings) stays in PostgreSQL via Django ORM
+
+SUPABASE_URL = env('SUPABASE_URL')
+SUPABASE_KEY = env('SUPABASE_KEY', default=env('SUPABASE_ANON_KEY', default=''))  # Support both names
+SUPABASE_SERVICE_ROLE_KEY = env('SUPABASE_SERVICE_ROLE_KEY')
+
+# Validate Supabase configuration
+if not SUPABASE_URL:
+    import logging
+    logger = logging.getLogger(__name__)
+    logger.warning(
+        "⚠️  SUPABASE_URL is not set. Supabase authentication will not work. "
+        "Please set SUPABASE_URL in your .env file."
+    )
+
+if not SUPABASE_KEY:
+    import logging
+    logger = logging.getLogger(__name__)
+    logger.warning(
+        "⚠️  SUPABASE_KEY (or SUPABASE_ANON_KEY) is not set. Supabase authentication will not work. "
+        "Please set SUPABASE_KEY in your .env file."
+    )
+
+if not SUPABASE_SERVICE_ROLE_KEY:
+    import logging
+    logger = logging.getLogger(__name__)
+    logger.warning(
+        "⚠️  SUPABASE_SERVICE_ROLE_KEY is not set. Admin operations (user updates, deletes) will not work. "
+        "Please set SUPABASE_SERVICE_ROLE_KEY in your .env file."
+    )
+
 SUPABASE_CONFIG = {
-    'url': env('SUPABASE_URL'),
-    'anon_key': env('SUPABASE_ANON_KEY'),
-    'service_role_key': env('SUPABASE_SERVICE_ROLE_KEY'),
+    'url': SUPABASE_URL,
+    'anon_key': SUPABASE_KEY,  # Use SUPABASE_KEY as anon_key
+    'service_role_key': SUPABASE_SERVICE_ROLE_KEY,
     'jwt_audience': env('SUPABASE_JWT_AUDIENCE', default='authenticated'),
-    'jwt_issuer': env('SUPABASE_JWT_ISSUER', default=f"{env('SUPABASE_URL')}/auth/v1"),
+    'jwt_issuer': env('SUPABASE_JWT_ISSUER', default=f"{SUPABASE_URL}/auth/v1" if SUPABASE_URL else None),
     'tenant_claim': env('SUPABASE_TENANT_CLAIM', default='tenant_id'),
     'jwt_secret': env('SUPABASE_JWT_SECRET', default='').strip() or None,
     'jwks_cache_timeout': timedelta(hours=12).total_seconds(),
-}
-
-# Django JWT Configuration (for migration from Supabase)
-# Default to True to avoid DNS issues - set to False only if you need Supabase
-USE_DJANGO_AUTH = env.bool('USE_DJANGO_AUTH', default=True)  # Default to Django auth to avoid DNS issues
-
-# Simple JWT Configuration
-SIMPLE_JWT = {
-    'ACCESS_TOKEN_LIFETIME': timedelta(hours=1),
-    'REFRESH_TOKEN_LIFETIME': timedelta(days=7),
-    'ROTATE_REFRESH_TOKENS': True,
-    'BLACKLIST_AFTER_ROTATION': True,
-    'UPDATE_LAST_LOGIN': True,
-    'ALGORITHM': 'HS256',
-    'SIGNING_KEY': SECRET_KEY,
-    'AUTH_HEADER_TYPES': ('Bearer',),
-    'AUTH_HEADER_NAME': 'HTTP_AUTHORIZATION',
-    'USER_ID_FIELD': 'id',
-    'USER_ID_CLAIM': 'user_id',
-    'AUTH_TOKEN_CLASSES': ('rest_framework_simplejwt.tokens.AccessToken',),
-    'TOKEN_TYPE_CLAIM': 'token_type',
-    'JTI_CLAIM': 'jti',
-    'TOKEN_USER_CLASS': 'rest_framework_simplejwt.models.TokenUser',
 }
 
 # LLM Provider Configuration

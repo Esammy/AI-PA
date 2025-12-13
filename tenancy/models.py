@@ -278,8 +278,11 @@ class TenantUser(TenantAwareModel):
     """
     Representation of an authenticated user within a tenant.
     
-    Supports both Supabase (legacy) and Django User (new) authentication.
-    During migration, auth_user_id is used for Supabase users, user is used for Django users.
+    Links Supabase auth users (via auth_user_id) to PostgreSQL tenant data.
+    This is THE SYNC BRIDGE between Supabase Auth and PostgreSQL business data.
+    
+    The auth_user_id field stores the Supabase user.id (UUID) and must be unique.
+    This allows us to query PostgreSQL for tenant permissions using the Supabase JWT user.id.
     """
 
     ROLE_OWNER = "owner"
@@ -296,19 +299,19 @@ class TenantUser(TenantAwareModel):
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     
-    # Django User (new authentication method)
+    # Django User (optional, for future use if needed)
     user = models.ForeignKey(
         'auth.User',
         on_delete=models.CASCADE,
         null=True,
         blank=True,
         related_name='tenant_users',
-        help_text="Django User (new authentication method)",
+        help_text="Django User (optional, not currently used - Supabase auth is primary)",
     )
     
-    # Supabase auth_user_id (legacy, kept for backward compatibility during migration)
+    # Supabase auth_user_id (PRIMARY - links to Supabase user.id)
     auth_user_id = models.UUIDField(
-        help_text="Supabase auth user UUID (legacy, use user field for new users)",
+        help_text="Supabase auth user UUID - THE SYNC LINK to Supabase user.id",
         unique=True,
         null=True,
         blank=True,
