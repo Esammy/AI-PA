@@ -49,21 +49,36 @@ class SubdomainTenantMiddleware:
             return self.get_response(request)
 
         host = self._extract_host(request)
-        if not host or host in self.main_hosts:
-            return self.get_response(request)
-
-        subdomain = self._extract_subdomain(host)
-        if not subdomain or subdomain in self.reserved_subdomains:
-            return self.get_response(request)
-
-        tenant = self._get_tenant(subdomain)
-        if not tenant:
+        subdomain = None
+        
+        # First, try to extract subdomain from hostname
+        if host and host not in self.main_hosts:
+            subdomain = self._extract_subdomain(host)
+            if subdomain and subdomain not in self.reserved_subdomains:
+                tenant = self._get_tenant(subdomain)
+                if tenant:
+                    request.tenant = tenant
+                    request.tenant_id = getattr(tenant, "external_id", str(tenant.id))
+                    request.subdomain = subdomain
+                    request.tenant_from_subdomain = True
+                    return self.get_response(request)
+        
+        # Fallback: Check X-Tenant-Subdomain header (for API requests from subdomain frontend)
+        tenant_subdomain = request.META.get('HTTP_X_TENANT_SUBDOMAIN')
+        if tenant_subdomain and tenant_subdomain not in self.reserved_subdomains:
+            tenant = self._get_tenant(tenant_subdomain)
+            if tenant:
+                request.tenant = tenant
+                request.tenant_id = getattr(tenant, "external_id", str(tenant.id))
+                request.subdomain = tenant_subdomain
+                request.tenant_from_subdomain = True
+                logger.debug(f"SubdomainTenantMiddleware: Resolved tenant from X-Tenant-Subdomain header: {tenant_subdomain}")
+                return self.get_response(request)
+        
+        # If we tried to get a tenant but failed, handle missing tenant
+        if subdomain:
             return self._handle_missing_tenant(request, host, subdomain)
-
-        request.tenant = tenant
-        request.tenant_id = getattr(tenant, "external_id", str(tenant.id))
-        request.subdomain = subdomain
-        request.tenant_from_subdomain = True
+        
         return self.get_response(request)
 
     def _extract_host(self, request: HttpRequest) -> str:
@@ -160,6 +175,25 @@ class TenantMiddleware:
         if not self._should_resolve_tenant(request):
             # On main domain public pages, allow authenticated users without tenant
             return None
+        
+        # First, check if tenant was already set by SubdomainTenantMiddleware
+        if getattr(request, "tenant", None):
+            return request.tenant
+        
+        # Try to get tenant from X-Tenant-Subdomain header (for API requests from subdomain frontend)
+        tenant_subdomain = request.META.get('HTTP_X_TENANT_SUBDOMAIN')
+        if tenant_subdomain:
+            try:
+                tenant = Tenant.objects.get(slug=tenant_subdomain, is_active=True)
+                request.tenant = tenant
+                request.tenant_id = getattr(tenant, "external_id", str(tenant.id))
+                request.subdomain = tenant_subdomain
+                logger.debug(f"TenantMiddleware: Resolved tenant from X-Tenant-Subdomain header: {tenant_subdomain}")
+                return tenant
+            except Tenant.DoesNotExist:
+                logger.warning(f"TenantMiddleware: Tenant not found for subdomain from header: {tenant_subdomain}")
+            except Exception as e:
+                logger.error(f"TenantMiddleware: Error resolving tenant from header {tenant_subdomain}: {e}")
         
         tenant_external_id = getattr(request, "tenant_id", None)
         if not tenant_external_id:

@@ -120,31 +120,85 @@ class SignInView(APIView):
             
             # Get tenant slug from TenantUser if user exists
             tenant_slug = None
+            tenant_name = None
+            tenant_id = None
             if res.user:
                 try:
                     auth_user_id = uuid.UUID(res.user.id)
                     tenant_user = TenantUser.objects.filter(auth_user_id=auth_user_id).select_related('tenant').first()
                     if tenant_user:
                         tenant_slug = tenant_user.tenant.slug
-                except (ValueError, TenantUser.DoesNotExist):
+                        tenant_name = tenant_user.tenant.name
+                        tenant_id = str(tenant_user.tenant.external_id)
+                    else:
+                        # Fallback: Try to get tenant_slug from user metadata
+                        # This can happen if TenantUser wasn't created yet (e.g., after email verification)
+                        user_metadata = res.user.user_metadata or {}
+                        desired_slug = user_metadata.get('desired_slug')
+                        tenant_external_id = user_metadata.get('tenant_id')
+                        
+                        if tenant_external_id:
+                            try:
+                                tenant = Tenant.objects.by_external_id(tenant_external_id).first()
+                                if tenant:
+                                    tenant_slug = tenant.slug
+                                    tenant_name = tenant.name
+                                    tenant_id = str(tenant.external_id)
+                                    
+                                    # Create TenantUser if it doesn't exist (sync issue fix)
+                                    TenantUser.objects.get_or_create(
+                                        auth_user_id=auth_user_id,
+                                        defaults={
+                                            'tenant': tenant,
+                                            'email': res.user.email or '',
+                                            'full_name': user_metadata.get('full_name', ''),
+                                            'role': TenantUser.ROLE_OWNER,
+                                            'is_active': True,
+                                        }
+                                    )
+                            except Exception as e:
+                                import logging
+                                logger = logging.getLogger(__name__)
+                                logger.warning(f"Could not resolve tenant from metadata: {e}")
+                        elif desired_slug:
+                            # Last resort: try to find tenant by slug
+                            try:
+                                tenant = Tenant.objects.filter(slug=desired_slug).first()
+                                if tenant:
+                                    tenant_slug = tenant.slug
+                                    tenant_name = tenant.name
+                                    tenant_id = str(tenant.external_id)
+                            except Exception:
+                                pass
+                except (ValueError, Exception) as e:
+                    import logging
+                    logger = logging.getLogger(__name__)
+                    logger.warning(f"Error resolving tenant for user {res.user.id}: {e}")
                     pass
             
-            return Response(
-                {
-                    'access_token': session['access_token'],
-                    'refresh_token': session['refresh_token'],
-                    'token_type': session['token_type'],
-                    'expires_at': session['expires_at'],
-                    'user': user_data,
-                    'tenant_slug': tenant_slug,  # Include tenant slug for redirect
-                }
+            response = Response({
+                'access_token': session['access_token'],
+                'refresh_token': session['refresh_token'],
+                'token_type': session['token_type'],
+                'expires_at': session['expires_at'],
+                'user': user_data,
+                'tenant_slug': tenant_slug,
+            })
+            # Set access_token as HttpOnly, Secure cookie for SSR/API
+            response.set_cookie(
+                'access_token',
+                session['access_token'],
+                httponly=True,
+                secure=not settings.DEBUG,
+                samesite='Lax',
+                domain=settings.SESSION_COOKIE_DOMAIN or None,
+                max_age=7*24*60*60,  # 1 week
             )
+            return response
         except Exception as e:
             import logging
             logger = logging.getLogger(__name__)
             logger.error(f"Sign in error: {e}", exc_info=True)
-            
-            # Check if it's a connection error
             error_msg = str(e)
             if 'getaddrinfo' in error_msg or 'ConnectError' in error_msg:
                 return Response(
@@ -168,17 +222,14 @@ class SignInView(APIView):
 
 class SignOutView(APIView):
     """
-    Signs out the current user session.
+    Sign out endpoint.
     
-    How it works:
-    1. **Primary method (recommended)**: Send request with `Authorization: Bearer <access_token>` header
-       - Uses Supabase admin API to revoke the session globally
-       - Invalidates all tokens for the user
-       
-    2. **Alternative method**: Send `refresh_token` in request body
-       - Useful if access_token is expired
-       - Refreshes the session first, then signs out
-       
+    Supports two methods:
+    - Method 1: Use access_token (primary method)
+    - Method 2: Use refresh_token (fallback)
+      - Useful if access_token is expired
+      - Refreshes the session first, then signs out
+    
     After signout:
     - All tokens (access_token and refresh_token) become invalid
     - User must sign in again to get new tokens
@@ -194,59 +245,48 @@ class SignOutView(APIView):
         serializer.is_valid(raise_exception=True)
 
         refresh_token = serializer.validated_data.get('refresh_token')
-        
-        # Extract access_token from Authorization header
         auth_header = request.headers.get('Authorization', '')
         access_token = None
         if auth_header.startswith('Bearer '):
             access_token = auth_header.split(' ', 1)[1].strip()
 
-        # Method 1: Use access_token (primary method - most common)
+        # Method 1: Use access_token (primary method)
         if access_token:
             try:
-                # Use admin API to sign out globally
-                # This revokes all sessions for the user
                 supabase_admin = get_supabase_admin_client()
                 supabase_admin.auth.admin.sign_out(access_token, scope='global')
-                return Response(
-                    {'message': 'Successfully signed out'},
-                    status=status.HTTP_200_OK,
-                )
+                response = Response({'message': 'Successfully signed out'}, status=status.HTTP_200_OK)
+                # Clear access_token cookie
+                response.delete_cookie('access_token', domain=settings.SESSION_COOKIE_DOMAIN or None)
+                return response
             except Exception as e:
-                # If access_token method fails and no refresh_token provided, return error
                 if not refresh_token:
-                    return Response(
-                        {'detail': f'Failed to sign out with access token: {str(e)}'},
-                        status=status.HTTP_400_BAD_REQUEST,
-                    )
+                    response = Response({'detail': f'Failed to sign out with access token: {str(e)}'}, status=status.HTTP_400_BAD_REQUEST)
+                    response.delete_cookie('access_token', domain=settings.SESSION_COOKIE_DOMAIN or None)
+                    return response
                 # Otherwise, fall through to refresh_token method
 
-        # Method 2: Use refresh_token (fallback for expired access_tokens)
+        # Method 2: Use refresh_token (fallback)
         if refresh_token:
             try:
-                # Refresh the session to get a valid access_token
                 supabase = get_supabase_client()
                 session_response = supabase.auth.refresh_session(refresh_token)
                 if session_response and session_response.session:
-                    # Now sign out using the refreshed access_token
                     refreshed_access_token = session_response.session.access_token
                     supabase_admin = get_supabase_admin_client()
                     supabase_admin.auth.admin.sign_out(refreshed_access_token, scope='global')
-                    return Response(
-                        {'message': 'Successfully signed out'},
-                        status=status.HTTP_200_OK,
-                    )
+                    response = Response({'message': 'Successfully signed out'}, status=status.HTTP_200_OK)
+                    response.delete_cookie('access_token', domain=settings.SESSION_COOKIE_DOMAIN or None)
+                    return response
             except Exception as e:
-                return Response(
-                    {'detail': f'Failed to sign out with refresh token: {str(e)}'},
-                    status=status.HTTP_400_BAD_REQUEST,
-                )
+                response = Response({'detail': f'Failed to sign out with refresh token: {str(e)}'}, status=status.HTTP_400_BAD_REQUEST)
+                response.delete_cookie('access_token', domain=settings.SESSION_COOKIE_DOMAIN or None)
+                return response
 
         # No valid token provided
-        return Response(
-            {'detail': 'Please provide either an access_token in Authorization header or a refresh_token in request body'},
-            status=status.HTTP_400_BAD_REQUEST,
-        )
+        response = Response({'detail': 'Please provide either an access_token in Authorization header or a refresh_token in request body'}, status=status.HTTP_400_BAD_REQUEST)
+        response.delete_cookie('access_token', domain=settings.SESSION_COOKIE_DOMAIN or None)
+        return response
 
 
 class RefreshSessionView(APIView):

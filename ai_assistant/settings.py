@@ -145,6 +145,7 @@ INSTALLED_APPS = [
     'tools',
     'marketing',
     'meeting_minutes',
+    'corsheaders',
 
     'django.contrib.admin',
     'django.contrib.auth',
@@ -155,6 +156,7 @@ INSTALLED_APPS = [
 ]
 
 MIDDLEWARE = [
+    'corsheaders.middleware.CorsMiddleware', 
     'django.middleware.security.SecurityMiddleware',
     'django.contrib.sessions.middleware.SessionMiddleware',
     'django.middleware.common.CommonMiddleware',
@@ -166,6 +168,34 @@ MIDDLEWARE = [
     'django.contrib.messages.middleware.MessageMiddleware',
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
 ]
+
+CORS_ALLOWED_ORIGINS = [
+         "http://localhost:3000",  # Next.js dev server
+         "http://127.0.0.1:3000",
+     ]
+
+# Allow all localhost subdomains for development (tenant subdomains like acme.localhost:3000)
+# In production, you should explicitly list allowed origins
+CORS_ALLOWED_ORIGIN_REGEXES = [
+    r"^http://.*\.localhost:3000$",  # Matches *.localhost:3000
+    r"^http://.*\.127\.0\.0\.1:3000$",  # Matches *.127.0.0.1:3000
+]
+
+# Allow custom headers required by the frontend
+CORS_ALLOW_HEADERS = [
+    'accept',
+    'accept-encoding',
+    'authorization',
+    'content-type',
+    'dnt',
+    'origin',
+    'user-agent',
+    'x-csrftoken',
+    'x-requested-with',
+    'x-tenant-subdomain',  # Custom header for tenant subdomain
+]
+     
+CORS_ALLOW_CREDENTIALS = True
 
 ROOT_URLCONF = 'ai_assistant.urls'
 
