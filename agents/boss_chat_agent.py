@@ -18,6 +18,7 @@ from django.utils import timezone
 from llm.factory import LLMProviderFactory
 from tenancy.models import Conversation
 from tools import CalendarTool, EmailTool, WhatsAppTool
+from core.input_validation import validate_message, InputValidationError
 
 from .base_agent import BaseAgent
 
@@ -96,11 +97,14 @@ class BossChatAgent(BaseAgent):
                 "conversation_id": "uuid",
             }
         """
+        # Validate and sanitize input
         user_message = input_data.get("message", "")
-        if not user_message:
+        try:
+            user_message = validate_message(user_message)
+        except InputValidationError as e:
             return {
                 "success": False,
-                "error": "Message is required",
+                "error": str(e),
             }
         
         # Get or create conversation
@@ -199,10 +203,48 @@ class BossChatAgent(BaseAgent):
         else:
             return {"success": False, "error": "Unknown tool"}
     
+    def _get_service_status(self) -> Dict[str, Any]:
+        """Check which services are connected for this tenant."""
+        status = {
+            "calendar_connected": False,
+            "email_connected": False,
+        }
+        
+        try:
+            from tenancy.models import ServiceConnection
+            
+            # Check Google Calendar
+            google_conn = ServiceConnection.objects.filter(
+                tenant=self.tenant,
+                service_type=ServiceConnection.SERVICE_GOOGLE_CALENDAR,
+                is_active=True
+            ).first()
+            
+            status["calendar_connected"] = google_conn is not None and google_conn.is_active
+            
+            # Check Google Email (Gmail)
+            gmail_conn = ServiceConnection.objects.filter(
+                tenant=self.tenant,
+                service_type=ServiceConnection.SERVICE_GOOGLE_EMAIL,
+                is_active=True
+            ).first()
+            
+            status["email_connected"] = gmail_conn is not None and gmail_conn.is_active
+            
+        except Exception as e:
+            logger.warning(f"Failed to check service status: {e}")
+        
+        return status
+
     def _build_system_prompt(self) -> str:
         """Build system prompt for boss assistant."""
         boss_name = self.tenant.name or "Boss"
         current_time_context = self._get_current_time_context()
+        
+        # Get service connection status
+        service_status = self._get_service_status()
+        calendar_connected = service_status.get("calendar_connected", False)
+        email_connected = service_status.get("email_connected", False)
         
         # Get agent configuration
         try:
@@ -240,7 +282,38 @@ class BossChatAgent(BaseAgent):
         if config and config.custom_instructions:
             custom_instructions = f"\n\nAdditional Instructions:\n{config.custom_instructions}"
         
+        # Build service status section
+        service_status_section = f"""
+🔌 SERVICE CONNECTION STATUS (CRITICAL - READ THIS FIRST):
+- Google Calendar: {"✅ CONNECTED" if calendar_connected else "❌ NOT CONNECTED"}
+- Google Email: {"✅ CONNECTED" if email_connected else "❌ NOT CONNECTED"}
+"""
+        
+        if not calendar_connected:
+            service_status_section += """
+⚠️ CALENDAR NOT CONNECTED - IMPORTANT:
+Since Google Calendar is NOT connected, you CANNOT:
+- Check what's on the calendar
+- List meetings or events
+- Check availability
+- Book new meetings
+
+When the user asks about their calendar or schedule:
+1. DO NOT say "your calendar is empty" - that's misleading!
+2. DO NOT pretend to check the calendar
+3. INSTEAD, politely inform them that their calendar needs to be connected first
+4. Guide them to connect their Google Calendar in Settings > Integrations
+
+Example responses when calendar is NOT connected:
+❌ WRONG: "Your calendar is empty today!" (misleading - calendar isn't even connected!)
+❌ WRONG: "You have no meetings scheduled." (you don't know that!)
+✅ CORRECT: "I'd love to check your calendar, but it looks like Google Calendar isn't connected yet! 📅 You can connect it in Settings > Integrations. Once it's linked, I'll be able to help you manage your schedule like a pro!"
+✅ CORRECT: "Hmm, I can't see your calendar right now because it's not connected. Want to hook up your Google Calendar? It only takes a minute in Settings > Integrations! 🔌"
+"""
+        
         system_prompt = f"""{persona_intro}
+
+{service_status_section}
 
 ⏰ CURRENT DATE & TIME CONTEXT:
 - Local time for {boss_name}: {current_time_context}

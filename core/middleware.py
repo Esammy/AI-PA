@@ -32,20 +32,11 @@ class WebAuthenticationMiddleware(MiddlewareMixin):
         if request.META.get('HTTP_AUTHORIZATION'):
             return None
         
-        # Try to get token from cookie first (preferred method)
+        # Get token from cookie only (secure method)
         token = request.COOKIES.get('access_token')
         
-        # If not in cookie, try query parameter (legacy fallback - should be removed)
-        # This is a security risk but kept for backward compatibility
-        # TODO: Remove query parameter support once all redirects are fixed
         if not token:
-            token = request.GET.get('token')
-            if token:
-                # Log warning about token in URL (security risk)
-                logger.warning(f"WebAuthenticationMiddleware: Token found in URL query parameter - this is insecure. URL: {request.path}")
-        
-        if not token:
-            # No token found
+            # No token found - this is normal for unauthenticated requests
             return None
         
         # Set Authorization header so SupabaseJWTAuthentication can use it

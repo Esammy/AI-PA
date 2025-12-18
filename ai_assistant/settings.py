@@ -136,6 +136,7 @@ ALLOWED_HOSTS = deduped_hosts
 
 INSTALLED_APPS = [
     'rest_framework',
+    'drf_spectacular',  # API documentation
     'core',
     'auth_accounts',
     'tenancy',
@@ -156,6 +157,7 @@ INSTALLED_APPS = [
 ]
 
 MIDDLEWARE = [
+    'core.request_tracking.RequestIDMiddleware',  # Add request ID first
     'corsheaders.middleware.CorsMiddleware', 
     'django.middleware.security.SecurityMiddleware',
     'django.contrib.sessions.middleware.SessionMiddleware',
@@ -223,10 +225,18 @@ WSGI_APPLICATION = 'ai_assistant.wsgi.application'
 # Supabase is only used for authentication
 
 DATABASES = {
-    'default': env.db_url(
-        'DATABASE_URL', 
-        default='postgresql://postgres:postgres@localhost:5432/aipa_db'
-    )
+    'default': {
+        **env.db_url(
+            'DATABASE_URL', 
+            default='postgresql://postgres:postgres@localhost:5432/aipa_db'
+        ),
+        'CONN_MAX_AGE': 600,  # Connection pooling: reuse connections for 10 minutes
+        'CONN_HEALTH_CHECKS': True,  # Check connection health before reuse
+        'OPTIONS': {
+            'connect_timeout': 10,  # 10 second connection timeout
+            'options': '-c statement_timeout=30000',  # 30 second query timeout
+        },
+    }
 }
 
 # Ensure we're using PostgreSQL
@@ -244,27 +254,57 @@ REST_FRAMEWORK = {
         'core.authentication.SupabaseJWTAuthentication',
     ),
     'DEFAULT_PERMISSION_CLASSES': (
-        'rest_framework.permissions.IsAuthenticated',
+        # Use AllowAny by default - views must explicitly set IsAuthenticated if needed
+        'rest_framework.permissions.AllowAny',
     ),
     'DEFAULT_THROTTLE_RATES': {
         'slug_check': env('SLUG_CHECK_RATE', default='30/min'),
     },
+    'DEFAULT_SCHEMA_CLASS': 'drf_spectacular.openapi.AutoSchema',
+}
+
+# API Documentation Settings
+SPECTACULAR_SETTINGS = {
+    'TITLE': 'AI Personal Assistant API',
+    'DESCRIPTION': 'Multi-tenant AI Personal Assistant Platform for intelligent meeting scheduling and calendar management',
+    'VERSION': '1.0.0',
+    'SERVE_INCLUDE_SCHEMA': False,
+    'COMPONENT_SPLIT_REQUEST': True,
+    'SCHEMA_PATH_PREFIX': r'/api/v[0-9]',
+    'SERVERS': [
+        {'url': 'http://localhost:8000', 'description': 'Development server'},
+    ],
 }
 
 CACHES = {
     'default': {
-        'BACKEND': 'django.core.cache.backends.db.DatabaseCache',
-        'LOCATION': 'django_cache_table',
+        'BACKEND': 'django_redis.cache.RedisCache',
+        'LOCATION': env('REDIS_URL', default='redis://127.0.0.1:6379/1'),
         'OPTIONS': {
-            'MAX_ENTRIES': 5000,
-            'CULL_FREQUENCY': 3,
-        }
+            'CLIENT_CLASS': 'django_redis.client.DefaultClient',
+            'SOCKET_CONNECT_TIMEOUT': 5,
+            'SOCKET_TIMEOUT': 5,
+            'CONNECTION_POOL_KWARGS': {
+                'max_connections': 50,
+                'retry_on_timeout': True,
+            },
+            'COMPRESSOR': 'django_redis.compressors.zlib.ZlibCompressor',
+            'IGNORE_EXCEPTIONS': True,  # Don't crash if Redis is down
+        },
+        'KEY_PREFIX': 'aipa',
+        'TIMEOUT': 300,  # 5 minutes default
     }
 }
 
-# Note: Run 'python manage.py createcachetable' to create the cache table
-# For development, you can also use LocMemCache:
-# 'BACKEND': 'django.core.cache.backends.locmem.LocMemCache',
+# Note: Ensure Redis is running: redis-server
+# For development without Redis, set REDIS_URL='' to fall back to LocMemCache
+if not env('REDIS_URL', default=''):
+    logger = logging.getLogger(__name__)
+    logger.warning("Redis not configured, falling back to LocMemCache")
+    CACHES['default'] = {
+        'BACKEND': 'django.core.cache.backends.locmem.LocMemCache',
+        'LOCATION': 'unique-snowflake',
+    }
 
 SESSION_COOKIE_DOMAIN = env('SESSION_COOKIE_DOMAIN', default=_default_cookie_domain(PLATFORM_DOMAIN))
 CSRF_COOKIE_DOMAIN = env('CSRF_COOKIE_DOMAIN', default=_default_cookie_domain(PLATFORM_DOMAIN))
@@ -422,21 +462,26 @@ FIELD_ENCRYPTION_KEY = env('FIELD_ENCRYPTION_KEY', default='').strip()
 
 if not FIELD_ENCRYPTION_KEY:
     if DEBUG:
-        # Development mode: Use a fixed key for testing (DO NOT USE IN PRODUCTION)
-        # This allows development without .env, but warns about the risk
+        # Development mode: Generate a random key per session (forces proper configuration)
+        # This ensures developers MUST set a proper key in .env for data to persist
         import base64
-        # Fixed development key - predictable but consistent across restarts
-        DEV_KEY_BASE = "dev_encryption_key_DO_NOT_USE_IN_PRODUCTION_"
-        # Pad to 32 bytes and base64 encode to create valid Fernet key
-        dev_key_bytes = (DEV_KEY_BASE + "=" * (32 - len(DEV_KEY_BASE)))[:32].encode()
-        FIELD_ENCRYPTION_KEY = base64.urlsafe_b64encode(dev_key_bytes).decode('utf-8')
+        import secrets
+        random_key = secrets.token_bytes(32)
+        FIELD_ENCRYPTION_KEY = base64.urlsafe_b64encode(random_key).decode('utf-8')
         
         logger = logging.getLogger(__name__)
-        logger.warning(
-            "⚠️  FIELD_ENCRYPTION_KEY not set - using FIXED development key. "
-            "This key is consistent across restarts but is NOT SECURE. "
-            "For production, generate a secure key with: "
-            "python -c \"from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())\""
+        logger.critical(
+            "\n" + "="*80 + "\n"
+            "⚠️  CRITICAL: Using RANDOM encryption key for development!\n"
+            "⚠️  Encrypted data will NOT persist across server restarts!\n"
+            "⚠️  To fix: Add FIELD_ENCRYPTION_KEY to your .env file\n"
+            "\n"
+            "Generate a secure key:\n"
+            "  python -c \"from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())\"\n"
+            "\n"
+            "Then add to .env:\n"
+            f"  FIELD_ENCRYPTION_KEY={FIELD_ENCRYPTION_KEY}\n"
+            "="*80 + "\n"
         )
     else:
         # Production mode: MUST have encryption key set
@@ -476,6 +521,139 @@ except (pytz.UnknownTimeZoneError, ImportError) as e:
     logger = logging.getLogger(__name__)
     logger.warning(f"Invalid DEFAULT_TIMEZONE '{DEFAULT_TIMEZONE}', using UTC. Error: {e}")
     DEFAULT_TIMEZONE = 'UTC'
+
+# Structured Logging Configuration
+# Check if python-json-logger is available
+try:
+    import pythonjsonlogger
+    _json_logging_available = True
+except ImportError:
+    _json_logging_available = False
+
+# Create logs directory if it doesn't exist
+(BASE_DIR / 'logs').mkdir(exist_ok=True)
+
+# Build formatters based on available packages
+_formatters = {
+    'verbose': {
+        'format': '[{request_id}] {levelname} {asctime} {name} {message}',
+        'style': '{',
+    },
+    'simple': {
+        'format': '[{request_id}] {levelname} {message}',
+        'style': '{',
+    },
+}
+
+# Add JSON formatter only if available
+if _json_logging_available:
+    _formatters['json'] = {
+        '()': 'pythonjsonlogger.jsonlogger.JsonFormatter',
+        'format': '%(asctime)s %(name)s %(levelname)s %(message)s %(pathname)s %(lineno)d',
+    }
+
+# Determine which formatter to use for files
+_file_formatter = 'json' if _json_logging_available else 'verbose'
+_console_formatter = 'verbose'  # Always use verbose for console (easier to read)
+
+LOGGING = {
+    'version': 1,
+    'disable_existing_loggers': False,
+    'formatters': _formatters,
+    'filters': {
+        'require_debug_true': {
+            '()': 'django.utils.log.RequireDebugTrue',
+        },
+        'require_debug_false': {
+            '()': 'django.utils.log.RequireDebugFalse',
+        },
+        'request_id': {
+            '()': 'core.request_tracking.RequestIDLogFilter',
+        },
+    },
+    'handlers': {
+        'console': {
+            'level': 'INFO',
+            'class': 'logging.StreamHandler',
+            'formatter': _console_formatter,
+            'filters': ['request_id'],
+        },
+        'console_debug': {
+            'level': 'DEBUG',
+            'filters': ['require_debug_true', 'request_id'],
+            'class': 'logging.StreamHandler',
+            'formatter': 'verbose',
+        },
+        'file': {
+            'level': 'INFO',
+            'class': 'logging.handlers.RotatingFileHandler',
+            'filename': BASE_DIR / 'logs' / 'app.log',
+            'maxBytes': 1024 * 1024 * 10,  # 10 MB
+            'backupCount': 5,
+            'formatter': _file_formatter,
+        },
+        'error_file': {
+            'level': 'ERROR',
+            'class': 'logging.handlers.RotatingFileHandler',
+            'filename': BASE_DIR / 'logs' / 'error.log',
+            'maxBytes': 1024 * 1024 * 10,  # 10 MB
+            'backupCount': 5,
+            'formatter': _file_formatter,
+        },
+    },
+    'loggers': {
+        'django': {
+            'handlers': ['console', 'file'],
+            'level': 'INFO',
+            'propagate': False,
+        },
+        'django.request': {
+            'handlers': ['console', 'error_file'],
+            'level': 'ERROR',
+            'propagate': False,
+        },
+        'django.db.backends': {
+            'handlers': ['console_debug'],
+            'level': 'DEBUG' if DEBUG else 'INFO',
+            'propagate': False,
+        },
+        'agents': {
+            'handlers': ['console', 'file'],
+            'level': 'DEBUG' if DEBUG else 'INFO',
+            'propagate': False,
+        },
+        'tenancy': {
+            'handlers': ['console', 'file'],
+            'level': 'DEBUG' if DEBUG else 'INFO',
+            'propagate': False,
+        },
+        'auth_accounts': {
+            'handlers': ['console', 'file', 'error_file'],
+            'level': 'INFO',
+            'propagate': False,
+        },
+        'services': {
+            'handlers': ['console', 'file'],
+            'level': 'INFO',
+            'propagate': False,
+        },
+        'core': {
+            'handlers': ['console', 'file'],
+            'level': 'INFO',
+            'propagate': False,
+        },
+    },
+    'root': {
+        'handlers': ['console', 'file'],
+        'level': 'INFO',
+    },
+}
+
+# Log if JSON logging is not available
+if not _json_logging_available:
+    import sys
+    print("⚠️  python-json-logger not installed. Using verbose logging instead.", file=sys.stderr)
+    print("   Install with: pip install python-json-logger", file=sys.stderr)
 
 # Log OAuth config status (only in debug mode)
 if DEBUG:

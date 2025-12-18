@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 from typing import AsyncIterator, Iterator, Optional
 
+import time
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_core.outputs import ChatGenerationChunk
@@ -14,6 +15,14 @@ from langchain_openai import ChatOpenAI
 from langchain_mistralai import ChatMistralAI
 
 from .base import BaseLLMProvider, LLMResponse, LLMStreamChunk
+from .exceptions import (
+    LLMRateLimitError,
+    LLMInvalidAPIKeyError,
+    LLMModelNotFoundError,
+    LLMNetworkError,
+    LLMTimeoutError,
+    LLMContextLengthError,
+)
 
 
 class GroqProvider(BaseLLMProvider):
@@ -82,7 +91,23 @@ class GroqProvider(BaseLLMProvider):
                 metadata={'response_metadata': getattr(response, 'response_metadata', {})},
             )
         except Exception as e:
-            raise RuntimeError(f"Groq API error: {e}") from e
+            # Parse error and raise specific exception
+            error_msg = str(e).lower()
+            
+            if 'rate limit' in error_msg or '429' in error_msg:
+                raise LLMRateLimitError(f"Groq rate limit exceeded: {e}") from e
+            elif 'invalid api key' in error_msg or 'unauthorized' in error_msg or '401' in error_msg:
+                raise LLMInvalidAPIKeyError(f"Invalid Groq API key: {e}") from e
+            elif 'model not found' in error_msg or '404' in error_msg:
+                raise LLMModelNotFoundError(f"Groq model not found: {e}", model=self.model) from e
+            elif 'timeout' in error_msg or 'timed out' in error_msg:
+                raise LLMTimeoutError(f"Groq request timeout: {e}") from e
+            elif 'connection' in error_msg or 'network' in error_msg:
+                raise LLMNetworkError(f"Groq network error: {e}") from e
+            elif 'context length' in error_msg or 'too long' in error_msg:
+                raise LLMContextLengthError(f"Groq context length exceeded: {e}") from e
+            else:
+                raise RuntimeError(f"Groq API error: {e}") from e
 
     def stream(
         self,

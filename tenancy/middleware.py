@@ -171,116 +171,152 @@ class TenantMiddleware:
         return False
 
     def _get_tenant(self, request: HttpRequest) -> Optional[Tenant]:
+        """
+        Resolve tenant with clear priority order:
+        1. Subdomain (set by SubdomainTenantMiddleware)
+        2. X-Tenant-Subdomain header (for API requests)
+        3. JWT tenant_id (from authentication)
+        4. TenantUser lookup (fallback for sync issues)
+        
+        Returns None for public pages that don't require tenant.
+        """
         # Only resolve tenant if we should (on subdomain or tenant-required route)
         if not self._should_resolve_tenant(request):
-            # On main domain public pages, allow authenticated users without tenant
             return None
         
-        # First, check if tenant was already set by SubdomainTenantMiddleware
+        # Priority 1: Subdomain (already resolved by SubdomainTenantMiddleware)
         if getattr(request, "tenant", None):
             return request.tenant
         
-        # Try to get tenant from X-Tenant-Subdomain header (for API requests from subdomain frontend)
+        # Priority 2: X-Tenant-Subdomain header (for API requests from subdomain frontend)
         tenant_subdomain = request.META.get('HTTP_X_TENANT_SUBDOMAIN')
         if tenant_subdomain:
-            try:
-                tenant = Tenant.objects.get(slug=tenant_subdomain, is_active=True)
+            tenant = self._get_tenant_by_slug(tenant_subdomain)
+            if tenant:
                 request.tenant = tenant
-                request.tenant_id = getattr(tenant, "external_id", str(tenant.id))
+                request.tenant_id = tenant.external_id
                 request.subdomain = tenant_subdomain
-                logger.debug(f"TenantMiddleware: Resolved tenant from X-Tenant-Subdomain header: {tenant_subdomain}")
                 return tenant
-            except Tenant.DoesNotExist:
-                logger.warning(f"TenantMiddleware: Tenant not found for subdomain from header: {tenant_subdomain}")
-            except Exception as e:
-                logger.error(f"TenantMiddleware: Error resolving tenant from header {tenant_subdomain}: {e}")
         
+        # Priority 3: JWT tenant_id (from authentication)
         tenant_external_id = getattr(request, "tenant_id", None)
-        if not tenant_external_id:
-            # If no tenant_id but we have a user, try to get tenant from tenant_user
-            user = getattr(request, "user", None)
-            if user and hasattr(user, 'claims'):
-                # Try to get tenant_user from auth_user_id
-                tenant = self._get_tenant_from_user(user)
-                if tenant:
-                    return tenant
-            return None
-
+        if tenant_external_id:
+            tenant = self._get_tenant_by_external_id(tenant_external_id)
+            if tenant:
+                self._link_tenant_to_user(request, tenant)
+                return tenant
+        
+        # Priority 4: TenantUser lookup (fallback for sync issues)
+        user = getattr(request, "user", None)
+        if user and hasattr(user, 'claims'):
+            tenant = self._get_tenant_from_user(user)
+            if tenant:
+                logger.info(f"Resolved tenant from TenantUser fallback for user {user.claims.get('sub')}")
+                return tenant
+        
+        return None
+    
+    def _get_tenant_by_slug(self, slug: str) -> Optional[Tenant]:
+        """Get tenant by slug with error handling."""
         try:
-            tenant = Tenant.objects.by_external_id(tenant_external_id).get()
-        except Tenant.DoesNotExist as exc:
-            logger.warning(f"Tenant not found: {tenant_external_id}")
-            # If tenant_id from JWT doesn't match, try to get tenant from user
-            user = getattr(request, "user", None)
-            if user and hasattr(user, 'claims'):
-                tenant = self._get_tenant_from_user(user)
-                if tenant:
-                    logger.info(f"Using tenant from user instead of JWT tenant_id {tenant_external_id}")
-                    return tenant
-            raise PermissionDenied("Tenant not registered") from exc
+            return Tenant.objects.get(slug=slug, is_active=True)
+        except Tenant.DoesNotExist:
+            logger.warning(f"Tenant not found for slug: {slug}")
+            return None
         except Exception as e:
-            logger.error(f"Error looking up tenant {tenant_external_id}: {e}", exc_info=True)
-            raise PermissionDenied("Error resolving tenant") from e
-
-        if not tenant.is_active:
-            logger.warning(f"Tenant {tenant_external_id} is inactive")
-            raise PermissionDenied("Tenant is inactive")
-
-        # Link tenant to user object if available
+            logger.error(f"Error resolving tenant by slug {slug}: {e}")
+            return None
+    
+    def _get_tenant_by_external_id(self, external_id: str) -> Optional[Tenant]:
+        """Get tenant by external_id with error handling."""
+        try:
+            tenant = Tenant.objects.by_external_id(external_id).get()
+            if not tenant.is_active:
+                logger.warning(f"Tenant {external_id} is inactive")
+                raise PermissionDenied("Tenant is inactive")
+            return tenant
+        except Tenant.DoesNotExist:
+            logger.warning(f"Tenant not found: {external_id}")
+            return None
+        except PermissionDenied:
+            raise
+        except Exception as e:
+            logger.error(f"Error looking up tenant {external_id}: {e}", exc_info=True)
+            return None
+    
+    def _link_tenant_to_user(self, request: HttpRequest, tenant: Tenant) -> None:
+        """Link tenant to user object for convenience."""
         user = getattr(request, "user", None)
         if user is not None:
-            if hasattr(user, "tenant_id"):
-                setattr(user, "tenant", tenant)
-            # Also set tenant_id on user if not already set
-            if not hasattr(user, "tenant_id") or user.tenant_id != tenant_external_id:
-                setattr(user, "tenant_id", tenant_external_id)
-
-        return tenant
+            setattr(user, "tenant", tenant)
+            setattr(user, "tenant_id", tenant.external_id)
     
     def _get_tenant_from_user(self, user) -> Optional[Tenant]:
         """
         Get tenant from user by querying TenantUser.
-        This is a fallback when tenant_id in JWT doesn't match database.
+        
+        This is a fallback when:
+        - tenant_id in JWT doesn't match database
+        - User authenticated but no tenant_id in JWT
+        - Data sync issues between Supabase and PostgreSQL
+        
+        Resolution order:
+        1. Query by auth_user_id (primary method)
+        2. Query by email (fallback for sync issues)
+        3. Auto-fix sync issues by updating auth_user_id
         """
         try:
             import uuid
-            # Extract user.id from JWT claims
+            
+            # Extract user ID from JWT claims
             user_id = user.claims.get('sub') or user.claims.get('user_id')
             if not user_id:
+                logger.debug("No user ID in JWT claims")
                 return None
             
             auth_user_id = uuid.UUID(user_id)
             
-            # Try to find TenantUser by auth_user_id
+            # Method 1: Query by auth_user_id (primary)
             tenant_user = TenantUser.objects.filter(
-                auth_user_id=auth_user_id
+                auth_user_id=auth_user_id,
+                is_active=True
             ).select_related('tenant').first()
             
-            if tenant_user and tenant_user.tenant:
+            if tenant_user and tenant_user.tenant and tenant_user.tenant.is_active:
                 return tenant_user.tenant
             
-            # Fallback: Try to find by email if auth_user_id is None (data sync issue)
+            # Method 2: Query by email (fallback for sync issues)
             user_email = user.claims.get('email') or user.claims.get('user_metadata', {}).get('email')
-            if user_email:
-                tenant_user = TenantUser.objects.filter(
-                    email=user_email,
-                    is_active=True
-                ).select_related('tenant').first()
-                
-                if tenant_user and tenant_user.tenant:
-                    # Try to fix the sync issue by updating auth_user_id
+            if not user_email:
+                logger.debug("No email in JWT claims for fallback lookup")
+                return None
+            
+            tenant_user = TenantUser.objects.filter(
+                email=user_email,
+                is_active=True
+            ).select_related('tenant').first()
+            
+            if tenant_user and tenant_user.tenant and tenant_user.tenant.is_active:
+                # Auto-fix sync issue: update auth_user_id
+                if tenant_user.auth_user_id != auth_user_id:
                     try:
                         tenant_user.auth_user_id = auth_user_id
                         tenant_user.save(update_fields=['auth_user_id'])
-                        logger.info(f"Fixed sync: Updated TenantUser {tenant_user.id} with auth_user_id {auth_user_id}")
+                        logger.info(
+                            f"Auto-fixed sync issue: Updated TenantUser {tenant_user.id} "
+                            f"with auth_user_id {auth_user_id}"
+                        )
                     except Exception as e:
-                        logger.warning(f"Could not update TenantUser auth_user_id: {e}")
+                        logger.warning(f"Could not auto-fix TenantUser auth_user_id: {e}")
+                
+                return tenant_user.tenant
+            
+            logger.debug(f"No TenantUser found for user_id={user_id} or email={user_email}")
+            return None
                     
-                    return tenant_user.tenant
-                    
-        except (ValueError, TypeError, AttributeError) as e:
-            logger.debug(f"Could not get tenant from user: {e}")
+        except ValueError as e:
+            logger.debug(f"Invalid UUID in JWT: {e}")
+            return None
         except Exception as e:
-            logger.warning(f"Error getting tenant from user: {e}")
-        
-        return None
+            logger.warning(f"Error getting tenant from user: {e}", exc_info=True)
+            return None

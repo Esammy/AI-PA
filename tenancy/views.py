@@ -494,6 +494,13 @@ def tenant_timezone(request):
         })
     
     # PUT - update timezone and optionally company_name
+    # Check if user has permission to update tenant settings
+    tenant_user = getattr(request, 'tenant_user', None)
+    if not tenant_user or tenant_user.role not in [TenantUser.ROLE_OWNER, TenantUser.ROLE_ADMIN]:
+        return Response(
+            {'error': 'Permission denied. Only owners and admins can update tenant settings.'},
+            status=status.HTTP_403_FORBIDDEN,
+        )
     new_timezone = request.data.get('timezone', '').strip()
     company_name = request.data.get('company_name', '').strip()
     

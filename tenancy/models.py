@@ -821,18 +821,22 @@ class CalendarEvent(TenantAwareModel):
             models.Index(fields=("tenant", "external_id")),
         ]
     
-    def save(self, *args, **kwargs):
-        """Ensure timezone is valid before saving."""
-        # Validate timezone
+    def clean(self):
+        """Validate timezone before saving."""
+        super().clean()
         try:
             pytz.timezone(self.timezone)
         except (pytz.UnknownTimeZoneError, AttributeError, TypeError):
-            # Use tenant timezone as fallback
-            if hasattr(self, 'tenant') and self.tenant:
-                self.timezone = self.tenant.get_timezone_string()
-            else:
-                self.timezone = 'UTC'
-        
+            raise ValidationError({
+                'timezone': f'Invalid timezone: {self.timezone}. '
+                           f'Must be a valid IANA timezone identifier (e.g., "America/New_York", "UTC").'
+            })
+    
+    def save(self, *args, **kwargs):
+        """Save with validation."""
+        # Only run full_clean if not explicitly skipped
+        if not kwargs.pop('skip_validation', False):
+            self.full_clean()
         super().save(*args, **kwargs)
     
     def get_local_start_time(self) -> datetime:

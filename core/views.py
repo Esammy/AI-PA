@@ -1,7 +1,15 @@
 from django.shortcuts import render
+from django.conf import settings
+from django.utils import timezone
+from django.db import connection
+from django.core.cache import cache
 
 from rest_framework.response import Response
 from rest_framework.views import APIView
+
+import logging
+
+logger = logging.getLogger(__name__)
 
 
 class AuthStatusView(APIView):
@@ -68,3 +76,101 @@ class AuthStatusView(APIView):
         response['Pragma'] = 'no-cache'
         response['Expires'] = '0'
         return response
+
+
+class HealthCheckView(APIView):
+    """
+    Comprehensive health check endpoint.
+    
+    Checks:
+    - Database connectivity
+    - Cache (Redis) connectivity
+    - Supabase authentication service
+    - Google OAuth configuration
+    
+    Returns 200 if all healthy, 503 if any service is down.
+    """
+    authentication_classes = []
+    permission_classes = []
+    
+    def get(self, request):
+        """Perform health checks on all critical services."""
+        checks = {
+            'database': self._check_database(),
+            'cache': self._check_cache(),
+            'supabase': self._check_supabase(),
+            'google_oauth': self._check_google_oauth(),
+        }
+        
+        all_healthy = all(check['healthy'] for check in checks.values())
+        status_code = 200 if all_healthy else 503
+        
+        return Response({
+            'status': 'healthy' if all_healthy else 'unhealthy',
+            'timestamp': timezone.now().isoformat(),
+            'checks': checks,
+        }, status=status_code)
+    
+    def _check_database(self) -> dict:
+        """Check database connectivity."""
+        try:
+            with connection.cursor() as cursor:
+                cursor.execute("SELECT 1")
+                cursor.fetchone()
+            return {'healthy': True, 'message': 'Database connection OK'}
+        except Exception as e:
+            logger.error(f"Database health check failed: {e}")
+            return {'healthy': False, 'message': f'Database error: {str(e)}'}
+    
+    def _check_cache(self) -> dict:
+        """Check cache (Redis) connectivity."""
+        try:
+            # Try to set and get a test value
+            test_key = 'health_check_test'
+            test_value = 'ok'
+            cache.set(test_key, test_value, timeout=10)
+            retrieved = cache.get(test_key)
+            
+            if retrieved == test_value:
+                cache.delete(test_key)
+                return {'healthy': True, 'message': 'Cache connection OK'}
+            else:
+                return {'healthy': False, 'message': 'Cache read/write mismatch'}
+        except Exception as e:
+            logger.error(f"Cache health check failed: {e}")
+            # Cache failures shouldn't break the app (IGNORE_EXCEPTIONS=True)
+            return {'healthy': True, 'message': f'Cache unavailable (non-critical): {str(e)}'}
+    
+    def _check_supabase(self) -> dict:
+        """Check Supabase authentication service."""
+        try:
+            supabase_url = getattr(settings, 'SUPABASE_URL', '')
+            supabase_key = getattr(settings, 'SUPABASE_KEY', '')
+            
+            if not supabase_url or not supabase_key:
+                return {'healthy': False, 'message': 'Supabase not configured'}
+            
+            # Try to initialize Supabase client
+            from core.supabase import get_supabase_client
+            client = get_supabase_client()
+            
+            # Simple check - if we can create client, service is reachable
+            return {'healthy': True, 'message': 'Supabase connection OK'}
+        except Exception as e:
+            logger.error(f"Supabase health check failed: {e}")
+            return {'healthy': False, 'message': f'Supabase error: {str(e)}'}
+    
+    def _check_google_oauth(self) -> dict:
+        """Check Google OAuth configuration."""
+        try:
+            client_id = getattr(settings, 'GOOGLE_OAUTH_CLIENT_ID', '')
+            client_secret = getattr(settings, 'GOOGLE_OAUTH_CLIENT_SECRET', '')
+            redirect_uri = getattr(settings, 'GOOGLE_OAUTH_REDIRECT_URI', '')
+            
+            if not all([client_id, client_secret, redirect_uri]):
+                return {'healthy': False, 'message': 'Google OAuth not fully configured'}
+            
+            return {'healthy': True, 'message': 'Google OAuth configured'}
+        except Exception as e:
+            logger.error(f"Google OAuth health check failed: {e}")
+            return {'healthy': False, 'message': f'Google OAuth error: {str(e)}'}

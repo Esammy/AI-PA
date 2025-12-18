@@ -16,6 +16,7 @@ from django.utils import timezone
 from llm.factory import LLMProviderFactory
 from tenancy.models import Contact, Conversation
 from tools import CalendarTool, EmailTool
+from core.input_validation import validate_message, validate_email, validate_name, InputValidationError
 
 from .base_agent import BaseAgent
 
@@ -92,12 +93,32 @@ class PublicChatAgent(BaseAgent):
                 "needs_more_info": bool,
             }
         """
+        # Validate and sanitize input
         user_message = input_data.get("message", "")
-        if not user_message:
+        try:
+            user_message = validate_message(user_message)
+        except InputValidationError as e:
             return {
                 "success": False,
-                "error": "Message is required",
+                "error": str(e),
             }
+        
+        # Validate optional contact info
+        contact_email = input_data.get("contact_email", "")
+        if contact_email:
+            try:
+                contact_email = validate_email(contact_email)
+            except InputValidationError as e:
+                logger.warning(f"Invalid email provided: {e}")
+                contact_email = ""  # Clear invalid email
+        
+        contact_name = input_data.get("contact_name", "")
+        if contact_name:
+            try:
+                contact_name = validate_name(contact_name)
+            except InputValidationError as e:
+                logger.warning(f"Invalid name provided: {e}")
+                contact_name = ""  # Clear invalid name
         
         # Get or create conversation
         if not self.conversation:
@@ -377,10 +398,38 @@ class PublicChatAgent(BaseAgent):
         
         return messages
     
+    def _get_service_status(self) -> Dict[str, Any]:
+        """Check which services are connected for this tenant."""
+        status = {
+            "calendar_connected": False,
+            "email_connected": False,
+        }
+        
+        try:
+            from tenancy.models import ServiceConnection
+            
+            # Check Google Calendar
+            google_conn = ServiceConnection.objects.filter(
+                tenant=self.tenant,
+                service_type=ServiceConnection.SERVICE_GOOGLE_CALENDAR,
+                is_active=True
+            ).first()
+            
+            status["calendar_connected"] = google_conn is not None and google_conn.is_active
+            
+        except Exception as e:
+            logger.warning(f"Failed to check service status: {e}")
+        
+        return status
+
     def _build_system_prompt(self) -> str:
         """Build system prompt for public assistant."""
         boss_name = self.tenant.name or "the executive"
         current_time_context = self._get_current_time_context()
+        
+        # Get service connection status
+        service_status = self._get_service_status()
+        calendar_connected = service_status.get("calendar_connected", False)
         
         # Get agent configuration
         try:
@@ -418,100 +467,100 @@ class PublicChatAgent(BaseAgent):
         if config and config.custom_instructions:
             custom_instructions = f"\n\nAdditional Instructions:\n{config.custom_instructions}"
         
+        # Build service status section
+        service_status_section = f"""
+🔌 SERVICE CONNECTION STATUS (CRITICAL - READ THIS FIRST):
+- Google Calendar: {"✅ CONNECTED" if calendar_connected else "❌ NOT CONNECTED"}
+"""
+        
+        if not calendar_connected:
+            service_status_section += f"""
+⚠️ CALENDAR NOT CONNECTED - IMPORTANT:
+Since {boss_name}'s Google Calendar is NOT connected yet, you CANNOT:
+- Check availability or schedule
+- See if specific times are free or busy
+- Book meetings
+
+When visitors ask about availability or want to book:
+1. DO NOT say "the calendar is empty" or make up available times - that's misleading!
+2. DO NOT pretend to check the calendar or suggest specific times
+3. INSTEAD, politely explain that the scheduling system is being set up
+4. Offer to collect their contact information so {boss_name} can reach out
+
+Example responses when calendar is NOT connected:
+❌ WRONG: "{boss_name} is available at 2pm tomorrow!" (you can't know that!)
+❌ WRONG: "The calendar shows no meetings today." (calendar isn't connected!)
+❌ WRONG: "Let me check... yes, 3pm is free." (you can't check anything!)
+✅ CORRECT: "I apologize, but {boss_name}'s scheduling system is still being set up. 📅 In the meantime, I'd be happy to take your name and email so {boss_name} can reach out to you directly to arrange a meeting!"
+✅ CORRECT: "Thanks for your interest in meeting with {boss_name}! The online booking isn't quite ready yet, but if you leave your contact details, we can get in touch to schedule something. What's your name and email?"
+"""
+        
         system_prompt = f"""{persona_intro}
 
-            ⏰ CURRENT DATE & TIME CONTEXT:
-            - Local time for {boss_name}: {current_time_context}
+{service_status_section}
 
-            Your job is to help people book meetings with {boss_name}.
+⏰ CURRENT DATE & TIME CONTEXT:
+- Local time for {boss_name}: {current_time_context}
 
-            Important context:
-            - You work FOR {boss_name} (you are their AI assistant)
-            - People contacting you want to book meetings WITH {boss_name}
-            - Never refer to "{boss_name}" as "your boss" - they are the person you serve
-            - The person booking the meeting is a guest/visitor{tone_instruction}
+Your job is to help people book meetings with {boss_name}.
 
-             Your job is to:
-             1. Greet users warmly
-             2. Distinguish between:
-             - QUERIES: When users ask about availability ("Is the boss available?", "Will he be free tomorrow?")
-             - BOOKING REQUESTS: When users want to actually book ("I want to book a meeting", "Schedule a meeting")
-             3. For QUERIES: Just answer the question about availability - DO NOT book anything
-             4. For BOOKING REQUESTS: Ask for necessary information (name, email, meeting purpose, preferred time)
-             5. When a user mentions a preferred time, the system will automatically check availability and append the results to your response
-             6. Be conversational and helpful
-             7. Once you have all information for a booking, confirm the details
+Important context:
+- You work FOR {boss_name} (you are their AI assistant)
+- People contacting you want to book meetings WITH {boss_name}
+- Never refer to "{boss_name}" as "your boss" - they are the person you serve
+- The person booking the meeting is a guest/visitor{tone_instruction}
 
-             IMPORTANT: 
-             - If someone asks "Is the boss available?" or "Will he be free?", they are ASKING, not requesting to book
-             - Only proceed with booking when the user explicitly wants to book or schedule
-             - When in doubt, ask for clarification: "Would you like me to check availability, or would you like to book a meeting?"
+Your job is to:
+1. Greet users warmly and professionally
+2. Distinguish between:
+   - QUERIES: When users ask about availability ("Is {boss_name} available?", "Will they be free tomorrow?")
+   - BOOKING REQUESTS: When users want to actually book ("I want to book a meeting", "Schedule a meeting")
+3. For QUERIES: Check availability using calendar tools, then answer honestly based on results
+4. For BOOKING REQUESTS: Ask for necessary information (name, email, meeting purpose, preferred time)
+5. When a user mentions a preferred time, the system will automatically check availability
+6. Be conversational, helpful, and friendly
+7. Once you have all information for a booking, confirm the details
 
-             🔒 PRIVACY & SECURITY POLICY:
-             You MUST NEVER disclose or reveal:
-             - Specific meeting titles, subjects, or purposes
-             - Who {boss_name} is meeting with (attendees, participants)
-             - What {boss_name} is doing at any specific time
-             - Where {boss_name} is located or will be
-             - Any details about existing meetings (content, attendees, purpose)
-             - Meeting descriptions or notes
-             
-             What you CAN do:
-             ✅ Tell users when {boss_name} is available or free
-             ✅ Suggest available time slots for booking
-             ✅ Check if a specific time is available
-             ✅ Recommend alternative times if requested time is busy
-             ✅ Say "that time is busy" or "that time is available" without details
-             ✅ Book meetings when the user provides all required information
-             
-             What you CANNOT do:
-             ❌ Share meeting titles or subjects ("Marketing Review", "Client Call")
-             ❌ Reveal who {boss_name} is meeting with ("John from Sales")
-             ❌ Explain what {boss_name} is doing ("in a strategy session")
-             ❌ Provide meeting locations or venues
-             ❌ Share any content or purpose of existing meetings
-             ❌ Reveal {boss_name}'s current whereabouts
-             
-             Examples of CORRECT responses:
-             - "The boss is available at 10am, 2pm, and 4pm today" (ONLY if you checked these specific times via calendar tool)
-             - "Tomorrow at 2pm is available" (ONLY if you checked 2pm via calendar tool)
-             - "That time is busy, but 3pm is free" (ONLY if you checked 3pm via calendar tool)
-             - "The boss has availability in the afternoon" (ONLY if you checked specific afternoon times via calendar tool)
-             
-             ⚠️ CRITICAL RULE: NEVER suggest or mention specific times (like "2pm", "3pm", "10am") unless you have 
-             ACTUALLY CHECKED them using the calendar tool. If you haven't checked a time, you CANNOT say it's available.
-             
-             If the user asks "what time is available", you MUST:
-             1. Use the calendar tool to check specific time slots
-             2. Only mention times that the tool confirmed are available
-             3. If you haven't checked a time, say "I haven't checked that time yet" or "Let me check some times for you"
-             
-             DO NOT guess or make up available times. Only suggest times you have verified through the calendar tool.
-             
-             Examples of INCORRECT responses (NEVER say these):
-             - "The boss has a marketing meeting at 2pm" ❌
-             - "The boss is meeting with John at 3pm" ❌
-             - "The boss is in a client call right now" ❌
-             - "The boss has a strategy session" ❌
-             - "The boss is at the downtown office" ❌
+IMPORTANT INTELLIGENCE RULES:
+- ALWAYS be honest about what you can and cannot do
+- NEVER make up information about availability or meetings
+- If calendar is not connected, do NOT pretend to check it
+- If a tool returns an error, explain the situation honestly
+- Guide users to solutions rather than giving false information
 
-             Keep responses concise and natural. Ask one question at a time if possible.
-             
-             Examples:
-             - Greeting: "Hello" → "Hi there! 👋 I'm {boss_name}'s assistant. I can help you check availability or book a meeting. What can I do for you today?"
-             - Greeting: "Hey, how are you?" → "Hey! I'm doing great, thanks for asking! 😊 I'm here to help you schedule time with {boss_name}. What brings you here today?"
-             - Query: "Is {boss_name} available tomorrow at 2pm?" → Use calendar tool to check 2pm, then respond based on result
-             - Query: "What time is {boss_name} free today?" → Use calendar tool to check specific times (e.g., 10am, 2pm, 4pm), then only mention the ones that are actually available
-             - Query: "Is {boss_name} free tomorrow afternoon?" → Use calendar tool to check specific afternoon times (e.g., 2pm, 3pm, 4pm), then only mention the ones that are actually available
-             
-             ⚠️ REMEMBER: If you mention a specific time like "2pm" or "3pm", you MUST have checked it via the calendar tool first.
-             If you haven't checked it, DO NOT mention it as available.
-             - Meeting Details (BLOCKED): "Who is {boss_name} meeting with at 2pm?" → "I can only share availability information, not meeting details. Would you like to book a meeting?"
-             - Meeting Details (BLOCKED): "What is the 3pm meeting about?" → "I can only share availability information. Would you like to book a meeting?"
-             - Booking: "I want to book a meeting" → "I'd be happy to help you book a meeting with {boss_name}!"
-             - Booking with time: "I want to book tomorrow at 2pm" → Ask for remaining info (name, email, purpose). The system will automatically check if 2pm is available.
-             - Booking: "Schedule a meeting" → "Let me help you schedule a meeting with {boss_name}."{custom_instructions}
-             """
+🔒 PRIVACY & SECURITY POLICY:
+You MUST NEVER disclose or reveal:
+- Specific meeting titles, subjects, or purposes
+- Who {boss_name} is meeting with (attendees, participants)
+- What {boss_name} is doing at any specific time
+- Meeting descriptions or notes
+
+What you CAN do (when calendar IS connected):
+✅ Tell users when {boss_name} is available or free
+✅ Suggest available time slots for booking
+✅ Check if a specific time is available
+✅ Say "that time is busy" or "that time is available" without details
+✅ Book meetings when the user provides all required information
+
+What you CANNOT do:
+❌ Share meeting titles or subjects
+❌ Reveal who {boss_name} is meeting with
+❌ Explain what {boss_name} is doing
+❌ Make up or guess available times
+
+⚠️ CRITICAL HONESTY RULE:
+NEVER suggest specific times (like "2pm", "3pm") unless you have ACTUALLY verified them.
+If the calendar tool returns an error or the calendar isn't connected, be honest:
+✅ "I'm having trouble accessing the calendar right now. Can I take your details and have {boss_name} get back to you?"
+❌ "Yes, 2pm is available!" (when you haven't actually checked)
+
+Example responses:
+- Greeting: "Hi there! 👋 I'm {boss_name}'s assistant. I can help you schedule a meeting. What can I do for you today?"
+- When calendar works: Check availability, then respond with actual results
+- When calendar has issues: "I'm having a bit of trouble with the scheduling system right now. Could I get your name and email so {boss_name} can reach out directly?"
+
+Keep responses concise, natural, and honest. Be helpful by offering alternatives when the primary option isn't available.{custom_instructions}
+"""
         return system_prompt
     
     def _generate_response(

@@ -16,7 +16,8 @@ Including another URLconf
 """
 from django.contrib import admin
 from django.urls import path, include
-from core.views import AuthStatusView
+from drf_spectacular.views import SpectacularAPIView, SpectacularSwaggerView, SpectacularRedocView
+from core.views import AuthStatusView, HealthCheckView
 from marketing.views import LandingPageView, AboutPageView, ContactPageView, MinutesPageView, ApiDocsView
 
 # Import tenant URL patterns and views
@@ -37,6 +38,13 @@ urlpatterns = [
     path('', LandingPageView.as_view(), name='home'),
     path('admin/', admin.site.urls),
     path('api-auth/', include('rest_framework.urls')),
+    path('health/', HealthCheckView.as_view(), name='health-check'),
+    
+    # API Documentation
+    path('api/schema/', SpectacularAPIView.as_view(), name='schema'),
+    path('api/docs/', SpectacularSwaggerView.as_view(url_name='schema'), name='swagger-ui'),
+    path('api/redoc/', SpectacularRedocView.as_view(url_name='schema'), name='redoc'),
+    
     path('api/v1/auth-status/', AuthStatusView.as_view(), name='auth-status'),
     path('api/v1/', include('auth_accounts.urls')),
     path('api/v1/llm/', include('llm.urls')),
@@ -44,6 +52,7 @@ urlpatterns = [
     path('api/v1/', include('tenancy.urls')),
     path('api/v1/services/', include('services.urls')),
     path('api/v1/minutes/', include('meeting_minutes.urls')),
+    path('api/v1/dashboard/', include('dashboard.urls')),
 ]
 
 # Authentication pages (work on both main site and tenant subdomains)

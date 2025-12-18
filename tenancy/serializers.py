@@ -2,6 +2,11 @@
 Serializers for tenancy app.
 """
 from rest_framework import serializers
+from core.input_validation import (
+    MAX_CUSTOM_INSTRUCTIONS_LENGTH,
+    MAX_JSON_FIELD_SIZE,
+    validate_json_field_size,
+)
 
 from .models import AgentConfig, CapabilityPolicy, ROLE_CHOICES, ROLE_BOSS_ASSISTANT
 
@@ -37,6 +42,44 @@ class AgentConfigSerializer(serializers.ModelSerializer):
         ]
         read_only_fields = ['id', 'created_at', 'updated_at', 'tenant_id', 'tenant_name']
 
+    def validate_custom_instructions(self, value):
+        """Validate custom instructions length."""
+        if value and len(value) > MAX_CUSTOM_INSTRUCTIONS_LENGTH:
+            raise serializers.ValidationError(
+                f"Custom instructions too long (max {MAX_CUSTOM_INSTRUCTIONS_LENGTH} characters)"
+            )
+        return value
+    
+    def validate_persona_description(self, value):
+        """Validate persona description length."""
+        if value and len(value) > 5000:
+            raise serializers.ValidationError("Persona description too long (max 5,000 characters)")
+        return value
+    
+    def validate_response_style(self, value):
+        """Validate response_style JSON size."""
+        if value:
+            validate_json_field_size(value, max_size=10000)  # 10KB
+        return value
+    
+    def validate_chat_agent_config(self, value):
+        """Validate chat_agent_config JSON size."""
+        if value:
+            validate_json_field_size(value, max_size=50000)  # 50KB
+        return value
+    
+    def validate_calendar_agent_config(self, value):
+        """Validate calendar_agent_config JSON size."""
+        if value:
+            validate_json_field_size(value, max_size=50000)  # 50KB
+        return value
+    
+    def validate_email_agent_config(self, value):
+        """Validate email_agent_config JSON size."""
+        if value:
+            validate_json_field_size(value, max_size=50000)  # 50KB
+        return value
+    
     def create(self, validated_data):
         """Create agent config for the tenant."""
         tenant = self.context['request'].tenant
@@ -88,6 +131,18 @@ class CapabilityPolicySerializer(serializers.ModelSerializer):
         ]
         read_only_fields = ['id', 'tenant_id', 'tenant_name', 'created_at', 'updated_at']
 
+    def validate_allowed_tools(self, value):
+        """Validate allowed_tools list size."""
+        if value and len(value) > 100:
+            raise serializers.ValidationError("Too many allowed tools (max 100)")
+        return value
+    
+    def validate_redaction_rules(self, value):
+        """Validate redaction_rules JSON size."""
+        if value:
+            validate_json_field_size(value, max_size=10000)  # 10KB
+        return value
+    
     def create(self, validated_data):
         tenant = self.context['request'].tenant
         validated_data['tenant'] = tenant

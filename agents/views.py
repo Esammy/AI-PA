@@ -40,9 +40,35 @@ class PublicChatView(APIView):
     permission_classes = []
 
     @method_decorator(csrf_exempt)
-    def dispatch(self, *args, **kwargs):
-        """Exempt from CSRF checks."""
-        return super().dispatch(*args, **kwargs)
+    def dispatch(self, request, *args, **kwargs):
+        """
+        Exempt from CSRF checks but validate Origin header for security.
+        This prevents CSRF attacks while allowing legitimate cross-origin requests.
+        """
+        # Validate Origin header
+        origin = request.META.get('HTTP_ORIGIN')
+        if origin:
+            # Check if origin is allowed
+            from django.conf import settings
+            allowed_origins = getattr(settings, 'CORS_ALLOWED_ORIGINS', [])
+            allowed_regexes = getattr(settings, 'CORS_ALLOWED_ORIGIN_REGEXES', [])
+            
+            # Check exact match
+            origin_allowed = origin in allowed_origins
+            
+            # Check regex patterns
+            if not origin_allowed and allowed_regexes:
+                import re
+                for pattern in allowed_regexes:
+                    if re.match(pattern, origin):
+                        origin_allowed = True
+                        break
+            
+            if not origin_allowed:
+                from django.http import HttpResponseForbidden
+                return HttpResponseForbidden('Origin not allowed')
+        
+        return super().dispatch(request, *args, **kwargs)
 
     def _get_client_ip(self, request):
         """Extract client IP for rate limiting."""
@@ -160,9 +186,11 @@ class BossChatView(TenantOwnerRequiredMixin, APIView):
     # Allow owner and admin roles
     allowed_roles = [TenantUser.ROLE_OWNER, TenantUser.ROLE_ADMIN]
 
-    @method_decorator(csrf_exempt)
     def dispatch(self, *args, **kwargs):
-        """Exempt from CSRF checks (handled by JWT auth)."""
+        """
+        No CSRF exemption needed - JWT authentication provides CSRF protection.
+        The Authorization header cannot be set by malicious cross-origin requests.
+        """
         return super().dispatch(*args, **kwargs)
 
     def post(self, request):
@@ -244,13 +272,13 @@ class OrchestratorStatusView(APIView):
                 status=status.HTTP_401_UNAUTHORIZED,
             )
 
-        # Get recent executions
+        # Get recent executions with optimized query
         from django.apps import apps
         AgentExecution = apps.get_model('tenancy', 'AgentExecution')
         
         recent_executions = AgentExecution.objects.for_tenant(tenant).filter(
             agent_type='orchestrator'
-        ).order_by('-created_at')[:10]
+        ).select_related('tenant').order_by('-created_at')[:10]
 
         executions_data = []
         for exec in recent_executions:

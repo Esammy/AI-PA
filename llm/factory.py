@@ -1,9 +1,10 @@
 """
-LLM Provider Factory with automatic fallback and usage tracking.
+LLM Provider Factory with automatic fallback, retry logic, and usage tracking.
 """
 from __future__ import annotations
 
 import logging
+import time
 from typing import Optional
 
 from django.apps import apps
@@ -12,6 +13,13 @@ from django.db import transaction
 
 from .base import BaseLLMProvider, LLMResponse, LLMStreamChunk
 from .providers import GroqProvider, MistralProvider, OpenAIProvider
+from .exceptions import (
+    LLMRateLimitError,
+    LLMInvalidAPIKeyError,
+    LLMModelNotFoundError,
+    LLMNetworkError,
+    LLMTimeoutError,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -187,13 +195,33 @@ class LLMProviderFactory:
             
             try:
                 logger.info(f"Attempting LLM generation with provider: {name}")
-                response = provider.generate(prompt, system_prompt=system_prompt, **kwargs)
+                
+                # Try with retry logic for transient errors
+                response = cls._generate_with_retry(provider, prompt, system_prompt, **kwargs)
                 
                 # Track usage
                 cls._track_usage(tenant, provider, response)
                 
                 logger.info(f"✓ Successfully generated response using {name}")
                 return response
+                
+            except LLMInvalidAPIKeyError as e:
+                # Don't retry invalid API key - fail fast
+                last_error = e
+                logger.error(f"Provider {name} has invalid API key: {e}")
+                continue
+                
+            except LLMModelNotFoundError as e:
+                # Model not found - try next provider
+                last_error = e
+                logger.warning(f"Provider {name} model not found: {e}")
+                continue
+                
+            except (LLMRateLimitError, LLMNetworkError, LLMTimeoutError) as e:
+                # Transient errors - already retried, try next provider
+                last_error = e
+                logger.warning(f"Provider {name} failed after retries: {e}")
+                continue
                 
             except Exception as e:
                 last_error = e
@@ -267,6 +295,65 @@ class LLMProviderFactory:
             logger.error(f"Streaming failed: {e}")
             raise RuntimeError(f"LLM streaming failed: {e}") from e
 
+    @classmethod
+    def _generate_with_retry(
+        cls,
+        provider: BaseLLMProvider,
+        prompt: str,
+        system_prompt: Optional[str] = None,
+        max_retries: int = 3,
+        **kwargs,
+    ) -> LLMResponse:
+        """
+        Generate with exponential backoff retry for transient errors.
+        
+        Args:
+            provider: LLM provider instance
+            prompt: User prompt
+            system_prompt: Optional system prompt
+            max_retries: Maximum retry attempts
+            **kwargs: Additional LLM parameters
+        
+        Returns:
+            LLMResponse
+        
+        Raises:
+            LLMException: If all retries fail
+        """
+        last_error = None
+        
+        for attempt in range(max_retries):
+            try:
+                return provider.generate(prompt, system_prompt=system_prompt, **kwargs)
+                
+            except LLMRateLimitError as e:
+                # Rate limit - wait and retry
+                wait_time = e.retry_after if hasattr(e, 'retry_after') and e.retry_after else (2 ** attempt)
+                logger.warning(f"Rate limit hit, waiting {wait_time}s before retry {attempt + 1}/{max_retries}")
+                time.sleep(wait_time)
+                last_error = e
+                
+            except (LLMNetworkError, LLMTimeoutError) as e:
+                # Network/timeout - exponential backoff
+                if attempt < max_retries - 1:
+                    wait_time = 2 ** attempt  # 1s, 2s, 4s
+                    logger.warning(f"Transient error, retrying in {wait_time}s (attempt {attempt + 1}/{max_retries})")
+                    time.sleep(wait_time)
+                    last_error = e
+                else:
+                    raise
+                    
+            except (LLMInvalidAPIKeyError, LLMModelNotFoundError, LLMContextLengthError) as e:
+                # Don't retry these - fail fast
+                raise
+                
+            except Exception as e:
+                # Unknown error - don't retry
+                raise
+        
+        # All retries exhausted
+        raise last_error if last_error else RuntimeError("All retries failed")
+    
     @classmethod
     def _track_usage(cls, tenant, provider: BaseLLMProvider, response: LLMResponse):
         """Track LLM usage in database."""

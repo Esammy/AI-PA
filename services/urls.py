@@ -4,6 +4,7 @@ URL configuration for services app - OAuth connections.
 from django.urls import path
 
 from .views import (
+    CalendarEventsView,
     GoogleCalendarConnectView,
     ServiceDisconnectView,
     ServiceStatusView,
@@ -23,6 +24,7 @@ app_name = 'services'
 
 urlpatterns = [
     path('status/', ServiceStatusView.as_view(), name='service-status'),
+    path('calendar/events/', CalendarEventsView.as_view(), name='calendar-events'),
     path('calendar/google/connect/', GoogleCalendarConnectView.as_view(), name='google-calendar-connect'),
     path('calendar/google/callback/', google_calendar_callback, name='google-calendar-callback'),
     path('disconnect/', ServiceDisconnectView.as_view(), name='service-disconnect'),

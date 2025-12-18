@@ -21,9 +21,10 @@ langchain-mistralai>=0.1.0
 # LangGraph for agent orchestration
 langgraph>=0.2.0
 
-# Redis for state management
+# Redis for state management and caching
 redis>=5.0.0
 hiredis>=2.2.0
+django-redis>=5.4.0
 
 # Google Calendar OAuth2
 google-auth>=2.23.0
@@ -37,3 +38,12 @@ pytz>=2024.1
 
 # Rate limiting
 django-ratelimit>=4.1.0
+
+# Structured logging
+python-json-logger>=2.0.7
+
+# Input sanitization
+bleach>=6.1.0
+
+# API Documentation
+drf-spectacular>=0.27.0

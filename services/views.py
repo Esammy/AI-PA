@@ -6,7 +6,7 @@ from __future__ import annotations
 import logging
 from urllib.parse import urlencode
 
-from datetime import timezone as dt_timezone
+from datetime import timezone as dt_timezone, timedelta
 
 from django.conf import settings
 from django.shortcuts import redirect
@@ -872,3 +872,190 @@ def schedule_wellness_reminders(request):
     result = wellness_service.analyze_and_schedule_wellness_reminders()
     
     return Response(result)
+
+
+class CalendarEventsView(APIView):
+    """
+    Get calendar events from database and optionally sync with Google Calendar.
+    """
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        """
+        Return calendar events.
+        
+        Query params:
+        - upcoming: true/false - only show future events
+        - limit: int - max number of events to return
+        - sync: true/false - sync with Google Calendar before returning
+        """
+        # Get tenant from request
+        tenant = getattr(request, 'tenant', None)
+        
+        if not tenant:
+            tenant_user = getattr(request, 'tenant_user', None)
+            if tenant_user:
+                tenant = tenant_user.tenant
+        
+        if not tenant:
+            return Response(
+                {'error': 'Tenant not found'},
+                status=status.HTTP_404_NOT_FOUND
+            )
+        
+        # Get query parameters
+        upcoming = request.query_params.get('upcoming', 'false').lower() == 'true'
+        limit = int(request.query_params.get('limit', 10))
+        sync_google = request.query_params.get('sync', 'false').lower() == 'true'
+        
+        # Optionally sync with Google Calendar
+        if sync_google:
+            try:
+                self._sync_google_calendar(tenant)
+            except Exception as e:
+                logger.warning(f"Failed to sync Google Calendar for tenant {tenant.slug}: {e}")
+                # Continue anyway - return local events
+        
+        # Query calendar events from database
+        now = timezone.now()
+        queryset = CalendarEvent.objects.filter(tenant=tenant)
+        
+        if upcoming:
+            queryset = queryset.filter(
+                start_at__gte=now,
+                status=CalendarEvent.STATUS_SCHEDULED
+            )
+        
+        # Order by start time and limit
+        queryset = queryset.order_by('start_at')[:limit]
+        
+        # Format events for frontend
+        events = []
+        for event in queryset:
+            # Get attendee summary
+            attendee_count = len(event.attendees) if event.attendees else 0
+            attendee_summary = f"{attendee_count} attendee{'s' if attendee_count != 1 else ''}"
+            
+            # Extract participant emails
+            participants = []
+            if event.attendees and isinstance(event.attendees, list):
+                for attendee in event.attendees:
+                    if isinstance(attendee, dict):
+                        email = attendee.get('email', '')
+                        if email:
+                            participants.append(email)
+                    elif isinstance(attendee, str):
+                        participants.append(attendee)
+            
+            events.append({
+                'id': str(event.id),
+                'title': event.title,
+                'start_time': event.start_at.isoformat(),
+                'end_time': event.end_at.isoformat(),
+                'participants': participants,
+                'attendee_summary': attendee_summary,
+                'location': event.location or '',
+                'description': event.description or '',
+                'status': event.status,
+            })
+        
+        logger.info(f"Returning {len(events)} calendar events for tenant {tenant.slug}")
+        return Response(events)
+    
+    def _sync_google_calendar(self, tenant):
+        """
+        Sync events from Google Calendar to local database.
+        
+        Args:
+            tenant: Tenant instance
+        """
+        from .google_oauth import GoogleOAuthService
+        
+        # Check if Google Calendar is connected
+        connection = ServiceConnection.objects.filter(
+            tenant=tenant,
+            service_type='google_calendar',
+            is_active=True
+        ).first()
+        
+        if not connection:
+            logger.info(f"No Google Calendar connection for tenant {tenant.slug}")
+            return
+        
+        try:
+            oauth_service = GoogleOAuthService()
+            calendar_service = oauth_service.get_calendar_service(connection)
+            calendar_id = oauth_service.get_calendar_id(connection)
+            
+            # Fetch upcoming events from Google Calendar
+            now = timezone.now()
+            time_min = now.isoformat()
+            time_max = (now + timedelta(days=30)).isoformat()  # Next 30 days
+            
+            events_result = calendar_service.events().list(
+                calendarId=calendar_id,
+                timeMin=time_min,
+                timeMax=time_max,
+                maxResults=50,
+                singleEvents=True,
+                orderBy='startTime'
+            ).execute()
+            
+            google_events = events_result.get('items', [])
+            synced_count = 0
+            
+            for google_event in google_events:
+                # Parse event data
+                event_id = google_event['id']
+                title = google_event.get('summary', 'Untitled Event')
+                description = google_event.get('description', '')
+                location = google_event.get('location', '')
+                
+                # Parse start/end times
+                start = google_event['start'].get('dateTime', google_event['start'].get('date'))
+                end = google_event['end'].get('dateTime', google_event['end'].get('date'))
+                
+                # Convert to datetime
+                from dateutil import parser
+                start_dt = parser.isoparse(start)
+                end_dt = parser.isoparse(end)
+                
+                # Make timezone-aware if needed
+                if timezone.is_naive(start_dt):
+                    start_dt = timezone.make_aware(start_dt)
+                if timezone.is_naive(end_dt):
+                    end_dt = timezone.make_aware(end_dt)
+                
+                # Extract attendees
+                attendees = []
+                for attendee in google_event.get('attendees', []):
+                    attendees.append({
+                        'email': attendee.get('email', ''),
+                        'name': attendee.get('displayName', ''),
+                        'response_status': attendee.get('responseStatus', 'needsAction')
+                    })
+                
+                # Create or update event in database
+                event, created = CalendarEvent.objects.update_or_create(
+                    tenant=tenant,
+                    external_id=event_id,
+                    defaults={
+                        'title': title,
+                        'description': description,
+                        'location': location,
+                        'start_at': start_dt,
+                        'end_at': end_dt,
+                        'attendees': attendees,
+                        'status': CalendarEvent.STATUS_SCHEDULED,
+                        'organizer_email': google_event.get('organizer', {}).get('email', ''),
+                    }
+                )
+                
+                if created:
+                    synced_count += 1
+            
+            logger.info(f"Synced {synced_count} new events from Google Calendar for tenant {tenant.slug}")
+            
+        except Exception as e:
+            logger.error(f"Error syncing Google Calendar for tenant {tenant.slug}: {e}", exc_info=True)
+            raise

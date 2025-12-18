@@ -1,16 +1,28 @@
 import uuid
+import logging
 from django.conf import settings
 from django.db import transaction
 from django.urls import reverse
 from django.views.generic import TemplateView
 from django.shortcuts import redirect
+from django.utils.decorators import method_decorator
+from django.views.decorators.csrf import csrf_exempt
+from django_ratelimit.decorators import ratelimit
 from rest_framework import status
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
+import httpx
 
 from core.supabase import get_supabase_client, get_supabase_admin_client
+from core.exceptions import (
+    InvalidCredentialsError,
+    SupabaseConnectionError,
+    AuthenticationError,
+)
 from tenancy.models import Tenant, TenantUser
+
+logger = logging.getLogger(__name__)
 
 from .serializers import (
     DeleteUserSerializer,
@@ -24,16 +36,30 @@ from .serializers import (
 )
 
 
+@method_decorator(csrf_exempt, name='dispatch')
 class SignUpView(APIView):
     authentication_classes = []
     permission_classes = []
 
-    @transaction.atomic
+    @method_decorator(ratelimit(key='ip', rate='50/h', method='POST', block=False))
     def post(self, request):
+        """
+        Sign up a new user with proper transaction management.
+        
+        Order of operations (to handle failures gracefully):
+        1. Validate input
+        2. Create Supabase auth user FIRST (external, can't rollback)
+        3. Create tenant and tenant_user in transaction (can rollback)
+        4. If step 3 fails, attempt to cleanup Supabase user
+        """
+        logger.info(f"[SignUpView] POST request received. Data keys: {list(request.data.keys())}")
+        logger.info(f"[SignUpView] Request method: {request.method}, Path: {request.path}")
+        
         serializer = SignUpSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
 
         supabase = get_supabase_client()
+        supabase_admin = get_supabase_admin_client()
         payload = serializer.validated_data
         user_metadata = payload.pop('metadata', {}) or {}
         full_name = (payload.pop('full_name', '') or '').strip()
@@ -49,46 +75,78 @@ class SignUpView(APIView):
         if company_name:
             user_metadata.setdefault('company_name', company_name)
 
-        # Create tenant first
+        # Prepare tenant data
         tenant_external_id = str(uuid.uuid4())
         slug_source = desired_slug or company_name or user_metadata.get('full_name') or email.split('@')[0]
         slug_value = Tenant.generate_unique_slug(slug_source)
-        tenant = Tenant.objects.create(
-            external_id=tenant_external_id,
-            name=company_name or user_metadata.get('company_name') or email.split('@')[0].title(),
-            slug=slug_value,
-            primary_contact_email=email,
-        )
-
-        # Store tenant_id in user metadata so it's included in JWT
+        
         user_metadata['tenant_id'] = tenant_external_id
         user_metadata['desired_slug'] = slug_value
 
-        # Create Supabase auth user with tenant_id in metadata
-        response = supabase.auth.sign_up(
-            {
-                'email': email,
-                'password': payload['password'],
-                'options': {'data': user_metadata},
-            }
-        )
-
-        # Create TenantUser record linking Supabase user to tenant
-        if response.user:
+        # Step 1: Create Supabase auth user FIRST (external API, can't rollback)
+        try:
+            response = supabase.auth.sign_up(
+                {
+                    'email': email,
+                    'password': payload['password'],
+                    'options': {'data': user_metadata},
+                }
+            )
+            
+            if not response.user:
+                return Response(
+                    {'error': 'Failed to create auth user'},
+                    status=status.HTTP_500_INTERNAL_SERVER_ERROR
+                )
+            
             auth_user_id = uuid.UUID(response.user.id)
-            TenantUser.objects.create(
-                tenant=tenant,
-                auth_user_id=auth_user_id,
-                email=email,
-                full_name=user_metadata.get('full_name', ''),
-                role=TenantUser.ROLE_OWNER,  # First user is owner
-                is_active=True,
+            
+        except Exception as e:
+            logger.error(f"Supabase signup error: {e}", exc_info=True)
+            return Response(
+                {'error': 'Failed to create auth user', 'detail': str(e)},
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR
             )
 
+        # Step 2: Create tenant and tenant_user in transaction (can rollback)
+        try:
+            with transaction.atomic():
+                tenant = Tenant.objects.create(
+                    external_id=tenant_external_id,
+                    name=company_name or user_metadata.get('company_name') or email.split('@')[0].title(),
+                    slug=slug_value,
+                    primary_contact_email=email,
+                )
+
+                TenantUser.objects.create(
+                    tenant=tenant,
+                    auth_user_id=auth_user_id,
+                    email=email,
+                    full_name=user_metadata.get('full_name', ''),
+                    role=TenantUser.ROLE_OWNER,
+                    is_active=True,
+                )
+                
+        except Exception as e:
+            # Rollback succeeded, now cleanup Supabase user
+            logger.error(f"Failed to create tenant/tenant_user: {e}", exc_info=True)
+            
+            # Attempt to cleanup Supabase user
+            try:
+                supabase_admin.auth.admin.delete_user(str(auth_user_id))
+                logger.info(f"Cleaned up Supabase user {auth_user_id} after tenant creation failure")
+            except Exception as cleanup_error:
+                logger.error(f"Failed to cleanup Supabase user {auth_user_id}: {cleanup_error}")
+            
+            return Response(
+                {'error': 'Failed to create tenant', 'detail': str(e)},
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR
+            )
+
+        # Success! Return response
         booking_url = tenant.get_booking_url(request=request)
         boss_url = tenant.get_boss_url(request=request)
 
-        # response.session is None if email confirmation is required
         return Response(
             {
                 'user': response.user.model_dump() if response.user else None,
@@ -102,11 +160,15 @@ class SignUpView(APIView):
         )
 
 
+@method_decorator(csrf_exempt, name='dispatch')
 class SignInView(APIView):
     authentication_classes = []
     permission_classes = []
 
+    @method_decorator(ratelimit(key='ip', rate='50/h', method='POST', block=False))
     def post(self, request):
+        logger.info(f"[SignInView] POST request received. Data keys: {list(request.data.keys())}")
+        logger.info(f"[SignInView] Request method: {request.method}, Path: {request.path}")
         serializer = SignInSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
 
@@ -157,8 +219,6 @@ class SignInView(APIView):
                                         }
                                     )
                             except Exception as e:
-                                import logging
-                                logger = logging.getLogger(__name__)
                                 logger.warning(f"Could not resolve tenant from metadata: {e}")
                         elif desired_slug:
                             # Last resort: try to find tenant by slug
@@ -171,8 +231,6 @@ class SignInView(APIView):
                             except Exception:
                                 pass
                 except (ValueError, Exception) as e:
-                    import logging
-                    logger = logging.getLogger(__name__)
                     logger.warning(f"Error resolving tenant for user {res.user.id}: {e}")
                     pass
             
@@ -195,23 +253,35 @@ class SignInView(APIView):
                 max_age=7*24*60*60,  # 1 week
             )
             return response
+        except httpx.ConnectError as e:
+            logger.error(f"Supabase connection error: {e}", exc_info=True)
+            return Response(
+                {
+                    'error': 'Unable to connect to authentication service',
+                    'detail': 'SUPABASE_URL may be incorrect or service is down'
+                },
+                status=status.HTTP_503_SERVICE_UNAVAILABLE
+            )
+        except httpx.TimeoutException as e:
+            logger.error(f"Supabase timeout: {e}", exc_info=True)
+            return Response(
+                {'error': 'Authentication service timeout', 'detail': 'Please try again'},
+                status=status.HTTP_504_GATEWAY_TIMEOUT
+            )
         except Exception as e:
-            import logging
-            logger = logging.getLogger(__name__)
             logger.error(f"Sign in error: {e}", exc_info=True)
-            error_msg = str(e)
-            if 'getaddrinfo' in error_msg or 'ConnectError' in error_msg:
-                return Response(
-                    {
-                        'error': 'Unable to connect to authentication service. Please check your Supabase configuration.',
-                        'detail': 'SUPABASE_URL environment variable may be missing or incorrect.'
-                    },
-                    status=status.HTTP_503_SERVICE_UNAVAILABLE
-                )
-            elif 'Invalid login credentials' in error_msg or '401' in error_msg:
+            error_msg = str(e).lower()
+            
+            # Check for specific error types
+            if 'invalid login credentials' in error_msg or 'invalid' in error_msg:
                 return Response(
                     {'error': 'Invalid email or password'},
                     status=status.HTTP_401_UNAUTHORIZED
+                )
+            elif 'user not found' in error_msg:
+                return Response(
+                    {'error': 'User not found'},
+                    status=status.HTTP_404_NOT_FOUND
                 )
             else:
                 return Response(
@@ -220,6 +290,7 @@ class SignInView(APIView):
                 )
 
 
+@method_decorator(csrf_exempt, name='dispatch')
 class SignOutView(APIView):
     """
     Sign out endpoint.
@@ -289,6 +360,7 @@ class SignOutView(APIView):
         return response
 
 
+@method_decorator(csrf_exempt, name='dispatch')
 class RefreshSessionView(APIView):
     authentication_classes = []
     permission_classes = []
@@ -318,6 +390,7 @@ class RefreshSessionView(APIView):
         )
 
 
+@method_decorator(csrf_exempt, name='dispatch')
 class ResetPasswordView(APIView):
     """
     Triggers Supabase password-recovery email.
@@ -326,6 +399,7 @@ class ResetPasswordView(APIView):
     authentication_classes = []
     permission_classes = []
 
+    @method_decorator(ratelimit(key='ip', rate='3/h', method='POST'))
     def post(self, request):
         serializer = ResetPasswordSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
@@ -336,6 +410,7 @@ class ResetPasswordView(APIView):
         return Response(status=status.HTTP_202_ACCEPTED)
 
 
+@method_decorator(csrf_exempt, name='dispatch')
 class VerifyOtpView(APIView):
     """
     Handles confirmation links (signup or recovery).
