@@ -137,6 +137,7 @@ ALLOWED_HOSTS = deduped_hosts
 INSTALLED_APPS = [
     'rest_framework',
     'drf_spectacular',  # API documentation
+    'channels',  # Django Channels for WebSocket support
     'core',
     'auth_accounts',
     'tenancy',
@@ -145,7 +146,7 @@ INSTALLED_APPS = [
     'services',
     'tools',
     'marketing',
-    'meeting_minutes',
+    'meeting_transcription',  # Meeting transcription app
     'corsheaders',
 
     'django.contrib.admin',
@@ -382,6 +383,27 @@ LLM_CONFIG = {
         'max_tokens': env.int('MISTRAL_MAX_TOKENS', default=None) or None,
     },
 }
+
+# AssemblyAI Configuration
+ASSEMBLYAI_API_KEY = env('ASSEMBLYAI_API_KEY', default='').strip()
+
+# Django Channels Configuration
+ASGI_APPLICATION = 'ai_assistant.asgi.application'
+
+CHANNEL_LAYERS = {
+    'default': {
+        'BACKEND': 'channels.layers.InMemoryChannelLayer',  # Use InMemory for development
+        # For production, use Redis:
+        # 'BACKEND': 'channels_redis.core.RedisChannelLayer',
+        # 'CONFIG': {
+        #     "hosts": [('127.0.0.1', 6379)],
+        # },
+    },
+}
+
+# WebSocket Token Configuration
+WS_TOKEN_SECRET = env('WS_TOKEN_SECRET', default=SECRET_KEY)
+WS_TOKEN_LIFETIME_SECONDS = env.int('WS_TOKEN_LIFETIME_SECONDS', default=120)
 
 # Password validation
 # https://docs.djangoproject.com/en/5.2/ref/settings/#auth-password-validators

@@ -16,6 +16,8 @@ Including another URLconf
 """
 from django.contrib import admin
 from django.urls import path, include
+from django.conf import settings
+from django.conf.urls.static import static
 from drf_spectacular.views import SpectacularAPIView, SpectacularSwaggerView, SpectacularRedocView
 from core.views import AuthStatusView, HealthCheckView
 from marketing.views import LandingPageView, AboutPageView, ContactPageView, MinutesPageView, ApiDocsView
@@ -51,8 +53,10 @@ urlpatterns = [
     path('api/v1/agents/', include('agents.urls')),
     path('api/v1/', include('tenancy.urls')),
     path('api/v1/services/', include('services.urls')),
-    path('api/v1/minutes/', include('meeting_minutes.urls')),
     path('api/v1/dashboard/', include('dashboard.urls')),
+
+    # Meeting transcription token endpoint (used by frontend to obtain short-lived WS token)
+    path('api/v1/minutes/', include('meeting_transcription.urls')),
 ]
 
 # Authentication pages (work on both main site and tenant subdomains)
@@ -89,3 +93,7 @@ urlpatterns.extend([
     path('api/chat/public/', csrf_exempt(PublicChatView.as_view()), name='tenant-api-public-chat'),
     path('api/chat/boss/', csrf_exempt(BossChatView.as_view()), name='tenant-api-boss-chat'),
 ])
+
+# Serve media files in development
+if settings.DEBUG:
+    urlpatterns += static(settings.MEDIA_URL, document_root=settings.MEDIA_ROOT)

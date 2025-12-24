@@ -47,3 +47,11 @@ bleach>=6.1.0
 
 # API Documentation
 drf-spectacular>=0.27.0
+
+# Django Channels for WebSocket support
+channels>=4.0.0
+channels-redis>=4.2.0
+daphne>=4.0.0
+
+# AssemblyAI for real-time transcription
+assemblyai>=0.36.0

@@ -17,7 +17,7 @@ from django.utils import timezone
 
 from llm.factory import LLMProviderFactory
 from tenancy.models import Conversation
-from tools import CalendarTool, EmailTool, WhatsAppTool
+from tools import CalendarTool, EmailTool, WhatsAppTool, MeetingTool
 from core.input_validation import validate_message, InputValidationError
 
 from .base_agent import BaseAgent
@@ -60,6 +60,7 @@ class BossChatAgent(BaseAgent):
             "calendar": CalendarTool(tenant=tenant, access_level="boss"),
             "email": EmailTool(tenant=tenant, access_level="boss"),
             "whatsapp": WhatsAppTool(tenant=tenant, access_level="boss"),
+            "meeting": MeetingTool(tenant=tenant, access_level="boss"),
         }
         
         self._load_conversation()
