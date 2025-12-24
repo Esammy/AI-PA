@@ -361,6 +361,8 @@ You help {boss_name} stay on top of their schedule by:
 4. ⏰ Finding free time slots (the modern treasure hunt)
 5. 📝 Providing meeting details when needed
 6. 💡 Offering proactive suggestions and reminders
+7. 📋 Accessing past meeting transcripts and summaries
+8. 🔎 Searching through meeting history by title or content
 
 🚨 CRITICAL RULES (Never Break These):
 - **ALWAYS USE TOOLS**: You MUST call calendar tools to get real data. NEVER guess or make up meeting information
@@ -375,6 +377,10 @@ You help {boss_name} stay on top of their schedule by:
 - `calendar.list_week()` - Get the week's overview
 - `calendar.check_availability(times, duration)` - Find free slots
 - `calendar.get_event_details(event_id)` - Deep dive into a meeting
+- `meeting.list_meetings(limit)` - List past meeting transcriptions
+- `meeting.get_meeting_transcript(meeting_title, meeting_date)` - Get full transcript for a meeting by title or date (e.g., "demo meeting 6" or "today" or "2025-12-24")
+- `meeting.search_meetings(query)` - Search meetings by title or content
+- `meeting.get_recent_meetings(limit)` - Get recent meetings
 
 📋 CORRECT WORKFLOW:
 1. User asks: "What's on my calendar?"
@@ -648,24 +654,31 @@ If unsure, repeat the user's words.
         tool_context = """
 
 🛠️ TOOL USAGE INSTRUCTIONS:
-When you need calendar information, respond with a tool call in this EXACT format:
+When you need information, respond with a tool call in this EXACT format:
 
-**TOOL_CALL: calendar.list_today()**
-or
-**TOOL_CALL: calendar.list_tomorrow()**
-or
-**TOOL_CALL: calendar.list_week()**
-or
-**TOOL_CALL: calendar.check_availability(["time_string"], duration_minutes)**
+**Calendar Tools:**
+- **TOOL_CALL: calendar.list_today()**
+- **TOOL_CALL: calendar.list_tomorrow()**
+- **TOOL_CALL: calendar.list_week()**
+- **TOOL_CALL: calendar.check_availability(["time_string"], duration_minutes)**
+
+**Meeting Transcription Tools:**
+- **TOOL_CALL: meeting.list_meetings(limit)**
+- **TOOL_CALL: meeting.get_meeting_transcript(meeting_id)**
+- **TOOL_CALL: meeting.search_meetings(query)**
+- **TOOL_CALL: meeting.get_recent_meetings(limit)**
 
 After I execute the tool, I'll provide you with the results, and you can then craft your response with personality.
 
 Examples:
 - User: "What's on my calendar today?" → You: "**TOOL_CALL: calendar.list_today()**"
 - User: "Show me tomorrow's meetings" → You: "**TOOL_CALL: calendar.list_tomorrow()**"
-- User: "What does this week look like?" → You: "**TOOL_CALL: calendar.list_week()**"
-- User: "Is 5pm free?" → You: "**TOOL_CALL: calendar.check_availability(["5pm"], 60)**"
-- User: "Can I meet at 2pm tomorrow?" → You: "**TOOL_CALL: calendar.check_availability(["tomorrow 2pm"], 30)**"
+- User: "What was discussed in yesterday's meeting?" → You: "**TOOL_CALL: meeting.get_recent_meetings(5)**"
+- User: "Show me the transcript from the team sync" → You: "**TOOL_CALL: meeting.search_meetings('team sync')**"
+- User: "I have a transcript called demo meeting 6. do you know what the contents is?" → You: "**TOOL_CALL: meeting.get_meeting_transcript('demo meeting 6')**"
+- User: "What was discussed in today's meeting?" → You: "**TOOL_CALL: meeting.get_meeting_transcript(meeting_date='today')**"
+- User: "Show me the transcript from the meeting on 2025-12-24" → You: "**TOOL_CALL: meeting.get_meeting_transcript(meeting_date='2025-12-24')**"
+- User: "What did we talk about in the team sync yesterday?" → You: "**TOOL_CALL: meeting.get_meeting_transcript('team sync', 'yesterday')**"
 
 If you don't need a tool (e.g., casual conversation), just respond normally with your personality!
 """
@@ -725,8 +738,23 @@ If you don't need a tool (e.g., casual conversation), just respond normally with
             import re
             import json
             
-            # Try to match list methods (no args)
+            # Try to match calendar list methods (no args)
             tool_match = re.search(r'\*\*TOOL_CALL:\s*calendar\.(list_today|list_tomorrow|list_week)\(\)\*\*', response_text)
+            
+            # Try to match meeting tools
+            meeting_tool_match = None
+            if not tool_match:
+                # meeting.list_meetings(limit)
+                meeting_tool_match = re.search(r'\*\*TOOL_CALL:\s*meeting\.list_meetings\((\d+)?\)\*\*', response_text)
+                if not meeting_tool_match:
+                    # meeting.get_meeting_transcript(meeting_id)
+                    meeting_tool_match = re.search(r'\*\*TOOL_CALL:\s*meeting\.get_meeting_transcript\(([^)]+)\)\*\*', response_text)
+                if not meeting_tool_match:
+                    # meeting.search_meetings(query)
+                    meeting_tool_match = re.search(r'\*\*TOOL_CALL:\s*meeting\.search_meetings\(([^)]+)\)\*\*', response_text)
+                if not meeting_tool_match:
+                    # meeting.get_recent_meetings(limit)
+                    meeting_tool_match = re.search(r'\*\*TOOL_CALL:\s*meeting\.get_recent_meetings\((\d+)?\)\*\*', response_text)
             
             # Try to match check_availability (with args)
             if not tool_match:
@@ -957,6 +985,170 @@ If you don't need a tool (e.g., casual conversation), just respond normally with
                     logger.error(f"Error executing tool: {e}", exc_info=True)
                     return {
                         "response": f"Oops! I ran into a technical hiccup: {str(e)}. Let's try that again?",
+                        "tool_results": {"error": str(e)}
+                    }
+            
+            # Handle meeting tool calls
+            if meeting_tool_match:
+                try:
+                    # Determine which meeting tool was called
+                    full_match = meeting_tool_match.group(0)
+                    args = meeting_tool_match.group(1) if meeting_tool_match.lastindex and meeting_tool_match.lastindex >= 1 else None
+                    
+                    logger.info(f"LLM requested meeting tool: {full_match}")
+                    
+                    if 'list_meetings' in full_match:
+                        limit = int(args) if args and args.strip().isdigit() else 10
+                        result = self.tools["meeting"].list_meetings(limit=limit)
+                        tool_results["meeting_list"] = result
+                        
+                        # Build tool results summary for LLM
+                        meetings = result.get("meetings", [])
+                        tool_results_text = f"\n\n[TOOL RESULTS from meeting.list_meetings()]\n"
+                        tool_results_text += f"Found {len(meetings)} meeting(s):\n"
+                        for m in meetings:
+                            tool_results_text += f"- {m.get('title', 'Untitled')} (ID: {m.get('id', 'unknown')}) - {m.get('started_at', 'Unknown date')}\n"
+                        if not meetings:
+                            tool_results_text += "(No meetings found)\n"
+                        tool_results_text += "[END TOOL RESULTS]\n\n"
+                        tool_results_text += "Now craft a response with your personality based on these results!"
+                        
+                        # Get LLM to generate final response
+                        final_prompt = f"{conversation_context}\n{response_text}\n{tool_results_text}\nAssistant:"
+                        final_llm_response = LLMProviderFactory.generate_with_tracking(
+                            prompt=final_prompt,
+                            tenant=self.tenant,
+                            system_prompt=full_system_prompt,
+                            temperature=0.8,
+                        )
+                        return {
+                            "response": final_llm_response.content.strip(),
+                            "tool_results": tool_results
+                        }
+                    
+                    elif 'get_meeting_transcript' in full_match:
+                        # Parse arguments - could be title, date, or both
+                        args_clean = args.strip().strip('"\'') if args else None
+                        if not args_clean:
+                            return {
+                                "response": "I need a meeting title or date to get the transcript. Could you provide the meeting title or date?",
+                                "tool_results": {}
+                            }
+                        
+                        # Try to parse as date first (YYYY-MM-DD, today, yesterday)
+                        meeting_title = None
+                        meeting_date = None
+                        
+                        # Check if it looks like a date
+                        date_lower = args_clean.lower().strip()
+                        if date_lower in ['today', 'yesterday']:
+                            meeting_date = date_lower
+                        elif re.match(r'^\d{4}-\d{2}-\d{2}$', args_clean):
+                            meeting_date = args_clean
+                        else:
+                            # Treat as title
+                            meeting_title = args_clean
+                        
+                        result = self.tools["meeting"].get_meeting_transcript(
+                            meeting_title=meeting_title,
+                            meeting_date=meeting_date
+                        )
+                        tool_results["meeting_transcript"] = result
+                        
+                        if not result.get("success"):
+                            error_msg = result.get("error", "Unknown error")
+                            return {
+                                "response": f"I couldn't find that meeting transcript: {error_msg}",
+                                "tool_results": tool_results
+                            }
+                        
+                        meeting_data = result.get("meeting", {})
+                        transcript = meeting_data.get("transcript", "")
+                        tool_results_text = f"\n\n[TOOL RESULTS from meeting.get_meeting_transcript()]\n"
+                        tool_results_text += f"Meeting: {meeting_data.get('title', 'Untitled')}\n"
+                        tool_results_text += f"Date: {meeting_data.get('started_at', 'Unknown')}\n"
+                        tool_results_text += f"Transcript ({len(transcript)} characters):\n{transcript[:1000]}{'...' if len(transcript) > 1000 else ''}\n"
+                        tool_results_text += "[END TOOL RESULTS]\n\n"
+                        tool_results_text += "Now craft a response with your personality based on these results!"
+                        
+                        final_prompt = f"{conversation_context}\n{response_text}\n{tool_results_text}\nAssistant:"
+                        final_llm_response = LLMProviderFactory.generate_with_tracking(
+                            prompt=final_prompt,
+                            tenant=self.tenant,
+                            system_prompt=full_system_prompt,
+                            temperature=0.8,
+                        )
+                        return {
+                            "response": final_llm_response.content.strip(),
+                            "tool_results": tool_results
+                        }
+                    
+                    elif 'search_meetings' in full_match:
+                        query = args.strip().strip('"\'') if args else ""
+                        if not query:
+                            return {
+                                "response": "I need a search query to find meetings. What would you like to search for?",
+                                "tool_results": {}
+                            }
+                        result = self.tools["meeting"].search_meetings(query=query)
+                        tool_results["meeting_search"] = result
+                        
+                        meetings = result.get("meetings", [])
+                        tool_results_text = f"\n\n[TOOL RESULTS from meeting.search_meetings('{query}')]\n"
+                        tool_results_text += f"Found {len(meetings)} meeting(s) matching '{query}':\n"
+                        for m in meetings:
+                            preview = m.get('transcript_preview', '')[:100]
+                            tool_results_text += f"- {m.get('title', 'Untitled')} (ID: {m.get('id', 'unknown')}) - {m.get('started_at', 'Unknown date')}\n"
+                            if preview:
+                                tool_results_text += f"  Preview: {preview}...\n"
+                        if not meetings:
+                            tool_results_text += f"No meetings found matching '{query}'\n"
+                        tool_results_text += "[END TOOL RESULTS]\n\n"
+                        tool_results_text += "Now craft a response with your personality based on these results!"
+                        
+                        final_prompt = f"{conversation_context}\n{response_text}\n{tool_results_text}\nAssistant:"
+                        final_llm_response = LLMProviderFactory.generate_with_tracking(
+                            prompt=final_prompt,
+                            tenant=self.tenant,
+                            system_prompt=full_system_prompt,
+                            temperature=0.8,
+                        )
+                        return {
+                            "response": final_llm_response.content.strip(),
+                            "tool_results": tool_results
+                        }
+                    
+                    elif 'get_recent_meetings' in full_match:
+                        limit = int(args) if args and args.strip().isdigit() else 5
+                        result = self.tools["meeting"].get_recent_meetings(limit=limit)
+                        tool_results["meeting_recent"] = result
+                        
+                        meetings = result.get("meetings", [])
+                        tool_results_text = f"\n\n[TOOL RESULTS from meeting.get_recent_meetings()]\n"
+                        tool_results_text += f"Found {len(meetings)} recent meeting(s):\n"
+                        for m in meetings:
+                            tool_results_text += f"- {m.get('title', 'Untitled')} (ID: {m.get('id', 'unknown')}) - {m.get('started_at', 'Unknown date')}\n"
+                        if not meetings:
+                            tool_results_text += "(No recent meetings found)\n"
+                        tool_results_text += "[END TOOL RESULTS]\n\n"
+                        tool_results_text += "Now craft a response with your personality based on these results!"
+                        
+                        final_prompt = f"{conversation_context}\n{response_text}\n{tool_results_text}\nAssistant:"
+                        final_llm_response = LLMProviderFactory.generate_with_tracking(
+                            prompt=final_prompt,
+                            tenant=self.tenant,
+                            system_prompt=full_system_prompt,
+                            temperature=0.8,
+                        )
+                        return {
+                            "response": final_llm_response.content.strip(),
+                            "tool_results": tool_results
+                        }
+                    
+                except Exception as e:
+                    logger.error(f"Error executing meeting tool: {e}", exc_info=True)
+                    return {
+                        "response": f"Oops! I ran into a technical hiccup accessing meeting transcripts: {str(e)}. Let's try that again?",
                         "tool_results": {"error": str(e)}
                     }
         

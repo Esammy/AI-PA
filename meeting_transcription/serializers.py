@@ -27,6 +27,7 @@ class MeetingSerializer(serializers.ModelSerializer):
     """Serializer for meeting records."""
     segments = TranscriptSegmentSerializer(many=True, read_only=True)
     owner_email = serializers.EmailField(source='owner.email', read_only=True)
+    transcript = serializers.SerializerMethodField()
     
     class Meta:
         model = Meeting
@@ -38,6 +39,7 @@ class MeetingSerializer(serializers.ModelSerializer):
             'started_at',
             'ended_at',
             'final_transcript',
+            'transcript',  # Computed field that falls back to segments
             'assemblyai_session_id',
             'metadata',
             'segments',
@@ -46,9 +48,24 @@ class MeetingSerializer(serializers.ModelSerializer):
             'id',
             'started_at',
             'ended_at',
-            'final_transcript',
             'assemblyai_session_id',
             'metadata',
             'segments',
         ]
+    
+    def validate_final_transcript(self, value):
+        """Allow final_transcript to be edited."""
+        return value
+    
+    def get_transcript(self, obj):
+        """Get transcript, falling back to segments if final_transcript is empty."""
+        if obj.final_transcript:
+            return obj.final_transcript
+        
+        # Fallback: reconstruct from segments
+        final_segments = obj.segments.filter(type=TranscriptSegment.TYPE_FINAL).order_by('sequence')
+        if final_segments.exists():
+            return ' '.join(segment.text for segment in final_segments if segment.text.strip())
+        
+        return ''
 

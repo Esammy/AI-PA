@@ -160,24 +160,48 @@ class MeetingTranscriptionConsumer(AsyncWebsocketConsumer):
         """Handle WebSocket disconnection - save final transcript."""
         logger.info(f"WebSocket disconnecting (code: {close_code}) for meeting {self.meeting.id if self.meeting else 'unknown'}")
 
+        # Stop AssemblyAI client gracefully (but don't let errors prevent saving)
         try:
-            # Close AssemblyAI connection
-            if self.assemblyai_session:
+            if self.assemblyai_client:
                 try:
-                    await self.assemblyai_session.close()
+                    # Signal stream to stop
+                    self.audio_queue.put(None)
+                    # Disconnect client
+                    self.assemblyai_client.disconnect(terminate=True)
+                    logger.info("[ASSEMBLYAI] Disconnected from AssemblyAI SDK")
                 except Exception as e:
-                    logger.warning(f"Error closing AssemblyAI session: {e}")
+                    logger.warning(f"Error disconnecting AssemblyAI client: {e}")
 
-            # Close HTTP session
-            if self.assemblyai_http_session:
-                await self.assemblyai_http_session.close()
-
-            # Save final transcript if meeting exists
-            if self.meeting and self.full_transcript_parts:
-                await self._save_final_transcript()
-
+            # Wait for thread to finish (with timeout)
+            if self.assemblyai_thread and self.assemblyai_thread.is_alive():
+                self.assemblyai_thread.join(timeout=2.0)
         except Exception as e:
-            logger.error(f"Error in disconnect handler: {e}", exc_info=True)
+            logger.warning(f"Error stopping AssemblyAI client/thread: {e}", exc_info=True)
+            # Continue anyway - we still need to save the transcript
+
+        # CRITICAL: Always save final transcript, even if AssemblyAI cleanup failed
+        # This ensures ended_at is set so the frontend shows "completed" instead of "processing"
+        if self.meeting:
+            try:
+                await self._save_final_transcript()
+            except Exception as e:
+                logger.error(f"CRITICAL: Failed to save final transcript for meeting {self.meeting.id}: {e}", exc_info=True)
+                # Even if saving fails, try to at least mark the meeting as ended
+                try:
+                    from channels.db import database_sync_to_async
+                    from django.utils import timezone as django_timezone
+                    
+                    @database_sync_to_async
+                    def mark_meeting_ended(meeting_id):
+                        meeting = Meeting.objects.get(id=meeting_id)
+                        if not meeting.ended_at:
+                            meeting.ended_at = django_timezone.now()
+                            meeting.save(update_fields=['ended_at'])
+                            logger.info(f"[SAVE] Marked meeting {meeting_id} as ended (even though transcript save failed)")
+                    
+                    await mark_meeting_ended(self.meeting.id)
+                except Exception as e2:
+                    logger.error(f"CRITICAL: Failed to even mark meeting as ended: {e2}", exc_info=True)
 
     async def receive(self, text_data=None, bytes_data=None):
         """Handle incoming WebSocket messages."""
@@ -198,14 +222,66 @@ class MeetingTranscriptionConsumer(AsyncWebsocketConsumer):
                         'message': 'Recording started',
                     }))
 
-                elif message_type == 'stop':
+                elif message_type in ('stop', 'stop_recording', 'stop_session'):
                     # Stop recording and save
+                    logger.info(f"Received stop message: {message_type}")
+                    logger.info(f"[STOP] Current full_transcript_parts count: {len(self.full_transcript_parts)}")
+                    logger.info(f"[STOP] Current full_transcript_parts content: {self.full_transcript_parts}")
                     self.is_recording = False
-                    await self._save_final_transcript()
-                    await self.send(text_data=json.dumps({
-                        'type': 'stopped',
-                        'meeting_id': str(self.meeting.id),
-                    }))
+                    
+                    # Give a small delay to ensure any pending transcript events are processed
+                    import asyncio
+                    await asyncio.sleep(0.5)
+                    
+                    # Disconnect AssemblyAI client gracefully (but don't let errors prevent saving)
+                    try:
+                        if self.assemblyai_client:
+                            try:
+                                # Signal stream to stop
+                                self.audio_queue.put(None)
+                                # Disconnect client
+                                self.assemblyai_client.disconnect(terminate=True)
+                                logger.info("[ASSEMBLYAI] Disconnected from AssemblyAI SDK")
+                            except Exception as e:
+                                logger.warning(f"Error disconnecting AssemblyAI client: {e}")
+                    except Exception as e:
+                        logger.warning(f"Error during AssemblyAI cleanup: {e}")
+                    
+                    # Wait a bit more for any final transcript events
+                    await asyncio.sleep(0.5)
+                    logger.info(f"[STOP] After delays, full_transcript_parts count: {len(self.full_transcript_parts)}")
+                    
+                    # CRITICAL: Always save final transcript, even if AssemblyAI cleanup failed
+                    # This ensures ended_at is set so the frontend shows "completed" instead of "processing"
+                    try:
+                        await self._save_final_transcript()
+                    except Exception as e:
+                        logger.error(f"CRITICAL: Failed to save final transcript in stop handler: {e}", exc_info=True)
+                        # Even if saving fails, try to at least mark the meeting as ended
+                        try:
+                            from channels.db import database_sync_to_async
+                            from django.utils import timezone as django_timezone
+                            
+                            @database_sync_to_async
+                            def mark_meeting_ended(meeting_id):
+                                meeting = Meeting.objects.get(id=meeting_id)
+                                if not meeting.ended_at:
+                                    meeting.ended_at = django_timezone.now()
+                                    meeting.save(update_fields=['ended_at'])
+                                    logger.info(f"[SAVE] Marked meeting {meeting_id} as ended (even though transcript save failed)")
+                            
+                            await mark_meeting_ended(self.meeting.id)
+                        except Exception as e2:
+                            logger.error(f"CRITICAL: Failed to even mark meeting as ended: {e2}", exc_info=True)
+                    
+                    try:
+                        await self.send(text_data=json.dumps({
+                            'type': 'stopped',
+                            'meeting_id': str(self.meeting.id),
+                            'message': 'Recording stopped and transcript saved',
+                        }))
+                    except Exception as e:
+                        logger.debug(f"Could not send stopped message (WebSocket may be closed): {e}")
 
                 elif message_type == 'ping':
                     # Keepalive ping
@@ -328,25 +404,32 @@ class MeetingTranscriptionConsumer(AsyncWebsocketConsumer):
                         
                         # Add to full transcript
                         self.full_transcript_parts.append(transcript_text)
+                        logger.debug(f"[TRANSCRIPTION] Added to full_transcript_parts. Total segments: {len(self.full_transcript_parts)}")
                         
                         # Save to database
                         if self.meeting:
                             from channels.db import database_sync_to_async
+                            
+                            # Capture current sequence counter value for this segment
+                            current_sequence = self.sequence_counter
+                            
                             @database_sync_to_async
-                            def save_segment(meeting, text, speaker):
+                            def save_segment(meeting, text, speaker, seq):
                                 TranscriptSegment.objects.create(
                                     meeting=meeting,
                                     type=TranscriptSegment.TYPE_FINAL,
                                     text=text,
                                     speaker=speaker or '',
-                                    sequence=self.sequence_counter,
+                                    sequence=seq,
                                 )
-                                self.sequence_counter += 1
                             
                             asyncio.run_coroutine_threadsafe(
-                                save_segment(self.meeting, transcript_text, speaker_label),
+                                save_segment(self.meeting, transcript_text, speaker_label, current_sequence),
                                 self._loop
                             )
+                            
+                            # Increment sequence counter after scheduling the save
+                            self.sequence_counter += 1
                         
                         # Send to frontend
                         # Frontend expects 'final_transcript' type, not 'transcript' with is_final
@@ -515,37 +598,69 @@ class MeetingTranscriptionConsumer(AsyncWebsocketConsumer):
     async def _save_final_transcript(self):
         """Save the complete final transcript to the meeting record."""
         if not self.meeting:
+            logger.warning("Cannot save transcript: no meeting object")
             return
 
         try:
-            # Combine all transcript parts
-            final_text = ' '.join(self.full_transcript_parts)
-
-            # Update meeting record - use database_sync_to_async
+            # First, try to get transcript from saved segments (most reliable)
             from channels.db import database_sync_to_async
+            from .models import TranscriptSegment
             from django.utils import timezone as django_timezone
             
             @database_sync_to_async
+            def get_segments_text(meeting_id):
+                segments = TranscriptSegment.objects.filter(
+                    meeting_id=meeting_id,
+                    type=TranscriptSegment.TYPE_FINAL
+                ).order_by('sequence')
+                text_parts = [seg.text.strip() for seg in segments if seg.text.strip()]
+                return ' '.join(text_parts), len(text_parts)
+            
+            # Get transcript from database segments (most reliable source)
+            final_text, segment_count = await get_segments_text(self.meeting.id)
+            logger.info(f"[SAVE] Found {segment_count} segments in database for meeting {self.meeting.id}")
+            
+            # If no segments in DB, try memory
+            if not final_text:
+                final_text = ' '.join(self.full_transcript_parts) if self.full_transcript_parts else ''
+                logger.info(f"[SAVE] Using memory transcript: {len(self.full_transcript_parts)} segments in memory, {len(final_text)} characters")
+            
+            logger.info(f"[SAVE] Final transcript to save: {len(final_text)} characters")
+            logger.debug(f"[SAVE] Transcript preview (first 200 chars): {final_text[:200]}")
+
+            # Update meeting record - use database_sync_to_async
+            @database_sync_to_async
             def update_meeting_transcript(meeting_id, transcript_text):
-                Meeting.objects.filter(id=meeting_id).update(
-                    final_transcript=transcript_text,
-                    ended_at=django_timezone.now(),
-                )
+                meeting = Meeting.objects.get(id=meeting_id)
+                meeting.final_transcript = transcript_text
+                meeting.ended_at = django_timezone.now()
+                meeting.save(update_fields=['final_transcript', 'ended_at'])
+                logger.info(f"[SAVE] Database update: saved {len(transcript_text)} characters to meeting {meeting_id}")
+                logger.info(f"[SAVE] Meeting ended_at set to: {meeting.ended_at}")
+                return True
             
             await update_meeting_transcript(self.meeting.id, final_text)
 
-            logger.info(f"Saved final transcript for meeting {self.meeting.id} ({len(final_text)} characters)")
+            logger.info(f"[SAVE] Successfully saved final transcript for meeting {self.meeting.id} ({len(final_text)} characters)")
 
-            await self.send(text_data=json.dumps({
-                'type': 'transcript_saved',
-                'meeting_id': str(self.meeting.id),
-                'message': 'Transcript saved successfully',
-            }))
+            # Send confirmation message
+            try:
+                await self.send(text_data=json.dumps({
+                    'type': 'transcript_saved',
+                    'meeting_id': str(self.meeting.id),
+                    'message': 'Transcript saved successfully',
+                }))
+            except Exception as e:
+                # WebSocket might be closed, that's okay
+                logger.debug(f"Could not send transcript_saved message (WebSocket may be closed): {e}")
 
         except Exception as e:
             logger.error(f"Error saving final transcript: {e}", exc_info=True)
-            await self.send(text_data=json.dumps({
-                'type': 'error',
-                'message': f'Failed to save transcript: {str(e)}',
-            }))
+            try:
+                await self.send(text_data=json.dumps({
+                    'type': 'error',
+                    'message': f'Failed to save transcript: {str(e)}',
+                }))
+            except:
+                pass  # WebSocket might be closed
 

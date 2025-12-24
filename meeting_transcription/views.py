@@ -64,13 +64,16 @@ class WSTokenView(APIView):
         return Response({'token': token, 'expires_in': ttl, 'expires_at': expires_at})
 
 
-class MeetingViewSet(viewsets.ReadOnlyModelViewSet):
+class MeetingViewSet(viewsets.ModelViewSet):
     """
-    ViewSet for viewing meetings and their transcripts.
+    ViewSet for managing meetings and their transcripts.
     
     Provides:
     - list: List all meetings for the tenant
     - retrieve: Get a specific meeting with transcript
+    - update: Update meeting title and transcript
+    - partial_update: Partially update meeting (PATCH)
+    - destroy: Delete a meeting
     - search: Search meetings by title or transcript content
     """
     serializer_class = MeetingSerializer
@@ -110,13 +113,23 @@ class MeetingViewSet(viewsets.ReadOnlyModelViewSet):
         
         include_segments = request.query_params.get('include_segments', 'false').lower() == 'true'
         
+        # Get transcript - use final_transcript if available, otherwise reconstruct from segments
+        transcript_text = meeting.final_transcript
+        if not transcript_text:
+            # Fallback: reconstruct from segments
+            final_segments = meeting.segments.filter(type=TranscriptSegment.TYPE_FINAL).order_by('sequence')
+            if final_segments.exists():
+                transcript_text = ' '.join(segment.text for segment in final_segments if segment.text.strip())
+            else:
+                transcript_text = ''
+        
         data = {
             'id': str(meeting.id),
             'title': meeting.title,
             'started_at': meeting.started_at.isoformat() if meeting.started_at else None,
             'ended_at': meeting.ended_at.isoformat() if meeting.ended_at else None,
-            'transcript': meeting.final_transcript or '',
-            'transcript_length': len(meeting.final_transcript) if meeting.final_transcript else 0,
+            'transcript': transcript_text,
+            'transcript_length': len(transcript_text),
         }
         
         if include_segments:
