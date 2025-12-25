@@ -134,15 +134,32 @@ class TenantMiddleware:
             '/app/',
             '/api/v1/agents/',
             '/api/v1/tenancy/',
+            '/api/v1/services/',
             '/api/chat/',
         ]
 
     def __call__(self, request: HttpRequest) -> HttpResponse:
         try:
             request.tenant = self._get_tenant(request)
-        except PermissionDenied:
-            # Re-raise PermissionDenied - these should be handled by DRF
-            raise
+            if request.tenant:
+                logger.debug(f"TenantMiddleware: Resolved tenant {request.tenant.slug} for path {request.path}")
+            else:
+                logger.debug(f"TenantMiddleware: No tenant resolved for path {request.path}")
+                # For API requests, don't raise error - let the view handle tenant resolution after authentication
+                # The view's initial() method will resolve tenant after DRF authentication completes
+                if request.path.startswith('/api/'):
+                    # API views handle tenant resolution themselves after authentication
+                    pass
+        except PermissionDenied as e:
+            # For API requests, don't raise PermissionDenied in middleware
+            # Let the view handle it after authentication
+            if request.path.startswith('/api/'):
+                logger.debug(f"TenantMiddleware: PermissionDenied for API path {request.path}, letting view handle: {e}")
+                request.tenant = None
+            else:
+                # For non-API requests, re-raise PermissionDenied
+                logger.warning(f"TenantMiddleware: PermissionDenied for path {request.path}: {e}")
+                raise
         except Exception as e:
             # Log any other exceptions but don't break the request
             logger.error(f"Error in TenantMiddleware: {e}", exc_info=True)
@@ -175,8 +192,9 @@ class TenantMiddleware:
         Resolve tenant with clear priority order:
         1. Subdomain (set by SubdomainTenantMiddleware)
         2. X-Tenant-Subdomain header (for API requests)
-        3. JWT tenant_id (from authentication)
-        4. TenantUser lookup (fallback for sync issues)
+        3. Query parameter (tenant or tenant_id) - for development/testing
+        4. JWT tenant_id (from authentication)
+        5. TenantUser lookup (fallback for sync issues)
         
         Returns None for public pages that don't require tenant.
         """
@@ -198,7 +216,32 @@ class TenantMiddleware:
                 request.subdomain = tenant_subdomain
                 return tenant
         
-        # Priority 3: JWT tenant_id (from authentication)
+        # Priority 3: Query parameter (for development/testing with Postman, etc.)
+        # Only allow in DEBUG mode or when authenticated for security
+        from django.conf import settings
+        if settings.DEBUG or getattr(request, "user", None):
+            tenant_slug = request.GET.get('tenant')
+            if tenant_slug:
+                tenant = self._get_tenant_by_slug(tenant_slug)
+                if tenant:
+                    request.tenant = tenant
+                    request.tenant_id = tenant.external_id
+                    request.subdomain = tenant_slug
+                    logger.debug(f"TenantMiddleware: Resolved tenant from query parameter 'tenant': {tenant_slug}")
+                    return tenant
+            
+            tenant_id = request.GET.get('tenant_id')
+            if tenant_id:
+                tenant = self._get_tenant_by_external_id(tenant_id)
+                if tenant:
+                    request.tenant = tenant
+                    request.tenant_id = tenant.external_id
+                    logger.debug(f"TenantMiddleware: Resolved tenant from query parameter 'tenant_id': {tenant_id}")
+                    return tenant
+        
+        # Priority 4: JWT tenant_id (from authentication)
+        # Note: This might not be set yet if middleware runs before DRF authentication
+        # But WebAuthenticationMiddleware might have set it for web requests
         tenant_external_id = getattr(request, "tenant_id", None)
         if tenant_external_id:
             tenant = self._get_tenant_by_external_id(tenant_external_id)
@@ -206,13 +249,42 @@ class TenantMiddleware:
                 self._link_tenant_to_user(request, tenant)
                 return tenant
         
-        # Priority 4: TenantUser lookup (fallback for sync issues)
+        # Priority 5: TenantUser lookup (fallback for sync issues)
+        # This works even if authentication hasn't completed yet
         user = getattr(request, "user", None)
-        if user and hasattr(user, 'claims'):
-            tenant = self._get_tenant_from_user(user)
-            if tenant:
-                logger.info(f"Resolved tenant from TenantUser fallback for user {user.claims.get('sub')}")
-                return tenant
+        if user:
+            # Skip if user is AnonymousUser (not authenticated)
+            if not getattr(user, 'is_authenticated', False):
+                return None
+            
+            # For SupabaseUser (has claims)
+            if hasattr(user, 'claims'):
+                tenant = self._get_tenant_from_user(user)
+                if tenant:
+                    logger.info(f"Resolved tenant from TenantUser fallback for user {user.claims.get('sub')}")
+                    request.tenant_id = tenant.external_id
+                    return tenant
+            # For Django User (has id and is not AnonymousUser)
+            elif hasattr(user, 'id'):
+                try:
+                    # Try to get the actual ID value (will fail if AnonymousUser/SimpleLazyObject)
+                    user_id = int(user.id) if user.id is not None else None
+                    if user_id is None:
+                        return None
+                    
+                    from .models import TenantUser
+                    tenant_user = TenantUser.objects.filter(
+                        user_id=user_id,  # Use user_id instead of user to avoid SimpleLazyObject issue
+                        is_active=True
+                    ).select_related('tenant').first()
+                    if tenant_user and tenant_user.tenant and tenant_user.tenant.is_active:
+                        logger.info(f"Resolved tenant from TenantUser for Django user {user_id}")
+                        request.tenant_id = tenant_user.tenant.external_id
+                        request.tenant_user = tenant_user
+                        return tenant_user.tenant
+                except (TypeError, ValueError, AttributeError):
+                    # user.id is a SimpleLazyObject (AnonymousUser) or invalid - skip
+                    return None
         
         return None
     

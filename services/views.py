@@ -17,6 +17,7 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 from django.utils.decorators import method_decorator
+from django.views.decorators.csrf import csrf_exempt
 from django_ratelimit.decorators import ratelimit
 
 from services.focus_time_service import FocusTimeService
@@ -116,6 +117,7 @@ class ServiceStatusView(APIView):
         return Response(status_data, status=status.HTTP_200_OK)
 
 
+@method_decorator(csrf_exempt, name='dispatch')
 class GoogleCalendarConnectView(APIView):
     """
     Start Google Calendar OAuth flow.
@@ -127,10 +129,26 @@ class GoogleCalendarConnectView(APIView):
 
     permission_classes = [IsAuthenticated]
 
-    @method_decorator(ratelimit(key='ip', rate='10/h', method='GET', block=True))
-    def get(self, request):
-        """Start OAuth flow."""
+    def initial(self, request, *args, **kwargs):
+        """
+        Override to resolve tenant after authentication.
+        DRF's initial() runs authentication first, then we can resolve tenant.
+        """
+        # Call parent initial() to run authentication
+        super().initial(request, *args, **kwargs)
+        
+        logger.info(f"GoogleCalendarConnectView.initial() - user: {getattr(request, 'user', None)}, tenant: {getattr(request, 'tenant', None)}, tenant_id: {getattr(request, 'tenant_id', None)}, tenant_user: {getattr(request, 'tenant_user', None)}")
+        
+        # Now that authentication is done, try to resolve tenant if not already set
+        if not getattr(request, 'tenant', None):
+            self._resolve_tenant(request)
+            logger.info(f"After _resolve_tenant() - tenant: {getattr(request, 'tenant', None)}")
+
+    def _resolve_tenant(self, request):
+        """Resolve tenant from various sources."""
         tenant = getattr(request, 'tenant', None)
+        
+        # Try tenant_id from authentication
         if not tenant:
             tenant_id = getattr(request, 'tenant_id', None)
             if tenant_id:
@@ -138,15 +156,31 @@ class GoogleCalendarConnectView(APIView):
                 try:
                     tenant = Tenant.objects.by_external_id(tenant_id).get()
                     request.tenant = tenant
+                    logger.info(f"Resolved tenant from tenant_id in initial(): {tenant_id} -> {tenant.slug}")
                 except Tenant.DoesNotExist:
-                    return Response(
-                        {'error': 'Tenant not found'},
-                        status=status.HTTP_404_NOT_FOUND,
-                    )
-
+                    logger.warning(f"Tenant not found for tenant_id: {tenant_id}")
+        
+        # Try tenant_user from authentication
         if not tenant:
+            tenant_user = getattr(request, 'tenant_user', None)
+            if tenant_user and tenant_user.tenant:
+                tenant = tenant_user.tenant
+                request.tenant = tenant
+                logger.info(f"Resolved tenant from tenant_user in initial(): {tenant.slug}")
+
+    def get(self, request):
+        """Start OAuth flow."""
+        # Tenant should be resolved in initial(), but check again as fallback
+        tenant = getattr(request, 'tenant', None)
+        if not tenant:
+            # Fallback: try to resolve again (shouldn't be needed, but just in case)
+            self._resolve_tenant(request)
+            tenant = getattr(request, 'tenant', None)
+        
+        if not tenant:
+            logger.error(f"Tenant not available for request to {request.path}. User: {getattr(request, 'user', None)}, tenant_id: {getattr(request, 'tenant_id', None)}, tenant_user: {getattr(request, 'tenant_user', None)}")
             return Response(
-                {'error': 'Tenant not available. Ensure you are authenticated.'},
+                {'error': 'Tenant not available. Ensure you are authenticated and belong to a tenant.'},
                 status=status.HTTP_401_UNAUTHORIZED,
             )
 
@@ -204,7 +238,7 @@ class GoogleCalendarConnectView(APIView):
             )
 
 
-@ratelimit(key='ip', rate='20/h', method='GET', block=True)
+@ratelimit(key='ip', rate='100/h', method='GET', block=False)  # Higher limit, don't block - Google redirects here
 @api_view(['GET'])
 @permission_classes([])  # No authentication required - Google redirects here
 def google_calendar_callback(request):
@@ -891,6 +925,19 @@ class CalendarEventsView(APIView):
         """
         # Get tenant from request
         tenant = getattr(request, 'tenant', None)
+        
+        if not tenant:
+            tenant_id = getattr(request, 'tenant_id', None)
+            if tenant_id:
+                from tenancy.models import Tenant
+                try:
+                    tenant = Tenant.objects.by_external_id(tenant_id).get()
+                    request.tenant = tenant
+                except Tenant.DoesNotExist:
+                    return Response(
+                        {'error': 'Tenant not found'},
+                        status=status.HTTP_404_NOT_FOUND
+                    )
         
         if not tenant:
             tenant_user = getattr(request, 'tenant_user', None)

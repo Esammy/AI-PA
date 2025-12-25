@@ -110,8 +110,28 @@ def validate_redirect_url(url: str) -> bool:
             if target.netloc == allowed:
                 return True
             continue
-        # Require exact scheme+netloc match
-        if target.scheme == ref.scheme and target.netloc == ref.netloc:
+        
+        # Check scheme match
+        if target.scheme != ref.scheme:
+            continue
+        
+        # For localhost, allow subdomains (e.g., egwu.localhost:3000 matches localhost:3000)
+        if 'localhost' in ref.netloc:
+            # Extract port if present
+            ref_host = ref.netloc.split(':')[0]
+            ref_port = ref.netloc.split(':')[1] if ':' in ref.netloc else None
+            target_host = target.netloc.split(':')[0]
+            target_port = target.netloc.split(':')[1] if ':' in target.netloc else None
+            
+            # Allow if target ends with localhost (subdomain.localhost) and port matches
+            if target_host.endswith('.localhost') or target_host == 'localhost':
+                if ref_port == target_port or (ref_port is None and target_port is None):
+                    # Path prefix match (ref.path can be empty or '/prefix')
+                    if not ref.path or target.path.startswith(ref.path.rstrip('/')):
+                        return True
+        
+        # Require exact scheme+netloc match for non-localhost
+        if target.netloc == ref.netloc:
             # Path prefix match (ref.path can be empty or '/prefix')
             if not ref.path or target.path.startswith(ref.path.rstrip('/')):
                 return True
