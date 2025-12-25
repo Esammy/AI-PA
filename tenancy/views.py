@@ -1,6 +1,7 @@
 """
 Views for tenancy app - Agent Configuration and Tenant Pages.
 """
+import logging
 import pytz
 from django.conf import settings
 from django.shortcuts import render, redirect
@@ -18,6 +19,8 @@ from .serializers import AgentConfigSerializer, AgentConfigUpdateSerializer, Cap
 from .mixins import TenantOwnerRequiredMixin
 from django.contrib.auth.decorators import login_required
 from django.utils.decorators import method_decorator
+
+logger = logging.getLogger(__name__)
 
 
 class SlugCheckThrottle(SimpleRateThrottle):
@@ -556,8 +559,24 @@ class PublicBookingPageView(TemplateView):
     def dispatch(self, request, *args, **kwargs):
         """Check that this is accessed on a tenant subdomain."""
         tenant = getattr(request, 'tenant', None)
+        
+        # If tenant not set by middleware, try to resolve from header
+        if not tenant:
+            tenant_subdomain = request.META.get('HTTP_X_TENANT_SUBDOMAIN')
+            if tenant_subdomain:
+                from .models import Tenant
+                try:
+                    tenant = Tenant.objects.get(slug=tenant_subdomain, is_active=True)
+                    request.tenant = tenant
+                    request.tenant_id = tenant.external_id
+                    request.subdomain = tenant_subdomain
+                    logger.info(f"PublicBookingPageView: Resolved tenant from X-Tenant-Subdomain header: {tenant_subdomain}")
+                except Tenant.DoesNotExist:
+                    logger.warning(f"PublicBookingPageView: Tenant not found for subdomain: {tenant_subdomain}")
+        
         if not tenant:
             from django.http import Http404
+            logger.warning(f"PublicBookingPageView: No tenant found for request. Host: {request.get_host()}, X-Tenant-Subdomain: {request.META.get('HTTP_X_TENANT_SUBDOMAIN')}")
             raise Http404("Booking page not found.")
         return super().dispatch(request, *args, **kwargs)
     

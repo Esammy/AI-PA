@@ -61,19 +61,33 @@ class SubdomainTenantMiddleware:
                     request.tenant_id = getattr(tenant, "external_id", str(tenant.id))
                     request.subdomain = subdomain
                     request.tenant_from_subdomain = True
+                    logger.debug(f"SubdomainTenantMiddleware: Resolved tenant from hostname: {host} -> {subdomain} -> {tenant.slug}")
                     return self.get_response(request)
         
         # Fallback: Check X-Tenant-Subdomain header (for API requests from subdomain frontend)
+        # This is critical for frontend requests that go through Next.js proxy
         tenant_subdomain = request.META.get('HTTP_X_TENANT_SUBDOMAIN')
-        if tenant_subdomain and tenant_subdomain not in self.reserved_subdomains:
-            tenant = self._get_tenant(tenant_subdomain)
-            if tenant:
-                request.tenant = tenant
-                request.tenant_id = getattr(tenant, "external_id", str(tenant.id))
-                request.subdomain = tenant_subdomain
-                request.tenant_from_subdomain = True
-                logger.debug(f"SubdomainTenantMiddleware: Resolved tenant from X-Tenant-Subdomain header: {tenant_subdomain}")
-                return self.get_response(request)
+        if tenant_subdomain:
+            # Clean the header value (remove whitespace, convert to lowercase)
+            tenant_subdomain = tenant_subdomain.strip().lower()
+            if tenant_subdomain and tenant_subdomain not in self.reserved_subdomains:
+                logger.debug(f"SubdomainTenantMiddleware: Checking X-Tenant-Subdomain header: '{tenant_subdomain}' for path: {request.path}")
+                tenant = self._get_tenant(tenant_subdomain)
+                if tenant:
+                    request.tenant = tenant
+                    request.tenant_id = getattr(tenant, "external_id", str(tenant.id))
+                    request.subdomain = tenant_subdomain
+                    request.tenant_from_subdomain = True
+                    logger.info(f"SubdomainTenantMiddleware: Resolved tenant from X-Tenant-Subdomain header: '{tenant_subdomain}' -> {tenant.slug} for path: {request.path}")
+                    return self.get_response(request)
+                else:
+                    logger.warning(f"SubdomainTenantMiddleware: Tenant lookup failed for X-Tenant-Subdomain header: '{tenant_subdomain}' (path: {request.path})")
+            else:
+                logger.debug(f"SubdomainTenantMiddleware: X-Tenant-Subdomain header '{tenant_subdomain}' is reserved or empty")
+        else:
+            # Log when header is missing for API requests (helps debug)
+            if request.path.startswith('/api/'):
+                logger.debug(f"SubdomainTenantMiddleware: No X-Tenant-Subdomain header for API path: {request.path}, host: {host}")
         
         # If we tried to get a tenant but failed, handle missing tenant
         if subdomain:
@@ -102,8 +116,11 @@ class SubdomainTenantMiddleware:
 
     def _get_tenant(self, slug: str) -> Optional[Tenant]:
         try:
-            return Tenant.objects.get(slug=slug)
+            tenant = Tenant.objects.get(slug=slug, is_active=True)
+            logger.debug(f"SubdomainTenantMiddleware: Found tenant {tenant.slug} (id={tenant.id})")
+            return tenant
         except Tenant.DoesNotExist:
+            logger.warning(f"SubdomainTenantMiddleware: Tenant not found or inactive for slug: {slug}")
             return None
 
     def _handle_missing_tenant(self, request: HttpRequest, host: str, slug: str) -> HttpResponse:

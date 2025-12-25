@@ -80,25 +80,51 @@ class PublicChatView(APIView):
 
     def post(self, request):
         """Handle public chat message with coordinator routing."""
-        # Get tenant
+        # Get tenant - try multiple resolution methods
         tenant = getattr(request, 'tenant', None)
+        logger.debug(f"PublicChatView.post() - Initial tenant: {tenant}, path: {request.path}")
+        
         if not tenant:
+            # Try to resolve from X-Tenant-Subdomain header (for API requests from subdomain frontend)
+            tenant_subdomain = request.META.get('HTTP_X_TENANT_SUBDOMAIN')
+            logger.debug(f"PublicChatView.post() - X-Tenant-Subdomain header: {tenant_subdomain}")
+            if tenant_subdomain:
+                # Clean the header value
+                tenant_subdomain = tenant_subdomain.strip().lower()
+                from tenancy.models import Tenant
+                try:
+                    tenant = Tenant.objects.get(slug=tenant_subdomain, is_active=True)
+                    request.tenant = tenant
+                    request.tenant_id = tenant.external_id
+                    logger.info(f"PublicChatView: Resolved tenant from X-Tenant-Subdomain header: '{tenant_subdomain}' -> {tenant.slug}")
+                except Tenant.DoesNotExist:
+                    logger.warning(f"PublicChatView: Tenant not found for subdomain: '{tenant_subdomain}'")
+        
+        if not tenant:
+            # Try to resolve from tenant_id (from JWT or other sources)
             tenant_id = getattr(request, 'tenant_id', None)
+            logger.debug(f"PublicChatView.post() - tenant_id: {tenant_id}")
             if tenant_id:
                 from tenancy.models import Tenant
                 try:
                     tenant = Tenant.objects.by_external_id(tenant_id).get()
                     request.tenant = tenant
+                    logger.info(f"PublicChatView: Resolved tenant from tenant_id: {tenant_id}")
                 except Tenant.DoesNotExist:
-                    return Response(
-                        {'error': 'Tenant not found'}, 
-                        status=status.HTTP_404_NOT_FOUND
-                    )
+                    logger.warning(f"PublicChatView: Tenant not found for tenant_id: {tenant_id}")
 
         if not tenant:
+            # Log all available headers for debugging
+            logger.error(
+                f"PublicChatView: Tenant not found. "
+                f"Path: {request.path}, "
+                f"X-Tenant-Subdomain: {request.META.get('HTTP_X_TENANT_SUBDOMAIN')}, "
+                f"tenant_id: {getattr(request, 'tenant_id', None)}, "
+                f"Host: {request.get_host()}"
+            )
             return Response(
-                {'error': 'Tenant not available. Ensure you are authenticated.'}, 
-                status=status.HTTP_401_UNAUTHORIZED
+                {'error': 'Tenant not found. Please ensure you are accessing from a valid tenant subdomain.'}, 
+                status=status.HTTP_404_NOT_FOUND
             )
 
         # Rate limiting (per tenant + IP)
