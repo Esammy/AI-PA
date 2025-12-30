@@ -349,9 +349,22 @@ class GoogleOAuthService:
         Returns:
             Calendar ID (usually 'primary')
         """
-        if service_connection.calendar_id:
-            return service_connection.calendar_id
+        # Validate stored calendar_id - it should not be an email address
+        stored_calendar_id = service_connection.calendar_id
+        if stored_calendar_id:
+            # Check if it's an email address (contains @)
+            if '@' in stored_calendar_id:
+                logger.warning(
+                    f"Invalid calendar_id stored (email address): {stored_calendar_id}. "
+                    f"Will fetch actual calendar ID."
+                )
+                # Clear the invalid calendar_id so we fetch a new one
+                stored_calendar_id = None
+            else:
+                # Valid calendar_id (not an email), return it
+                return stored_calendar_id
 
+        # No valid calendar_id stored, fetch it from Google Calendar API
         try:
             service = self.get_calendar_service(service_connection)
             calendar_list = service.calendarList().list().execute()
@@ -360,14 +373,28 @@ class GoogleOAuthService:
             for calendar in calendar_list.get('items', []):
                 if calendar.get('primary'):
                     calendar_id = calendar['id']
-                    service_connection.calendar_id = calendar_id
-                    service_connection.save(update_fields=['calendar_id'])
-                    return calendar_id
+                    # Validate it's not an email address
+                    if '@' not in calendar_id:
+                        # Save the valid calendar_id
+                        service_connection.calendar_id = calendar_id
+                        service_connection.save(update_fields=['calendar_id'])
+                        logger.info(f"Fetched and saved calendar_id: {calendar_id}")
+                        return calendar_id
+                    else:
+                        logger.warning(
+                            f"Google Calendar API returned email as calendar_id: {calendar_id}. "
+                            f"Using 'primary' instead."
+                        )
+                        break
             
-            # Fallback to 'primary'
+            # Fallback to 'primary' (this is the standard way to reference primary calendar)
+            logger.info("Using 'primary' as calendar_id")
+            service_connection.calendar_id = 'primary'
+            service_connection.save(update_fields=['calendar_id'])
             return 'primary'
         except Exception as e:
-            logger.error(f"Failed to get calendar ID: {e}")
+            logger.error(f"Failed to get calendar ID: {e}", exc_info=True)
+            # Fallback to 'primary' on error
             return 'primary'
 
     def get_gmail_service(self, service_connection: ServiceConnection):

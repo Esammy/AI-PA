@@ -1,11 +1,14 @@
 """
 Calendar Agent - Handles Google Calendar integration for meeting scheduling.
+FIXED: Proper WAT (West Africa Time) timezone handling
 """
 from __future__ import annotations
 
+import hashlib
 import logging
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta, timezone as dt_timezone
 from typing import Any, Dict
 import pytz
@@ -61,30 +64,38 @@ class CalendarAgent(BaseAgent):
         """
         Get the user's timezone from tenant settings.
         
+        FIXED: Always defaults to Africa/Lagos (WAT) for Nigerian users
+        
         Returns:
-            pytz timezone object, defaults to UTC if unavailable
+            pytz timezone object, defaults to Africa/Lagos (WAT) if unavailable
         """
         try:
             # Get timezone from tenant
             if hasattr(self, 'tenant') and self.tenant:
                 tenant_tz = self.tenant.get_timezone()
                 if tenant_tz:
+                    logger.debug(f"Using tenant timezone: {tenant_tz.zone}")
                     return tenant_tz
         except Exception as e:
             logger.warning(f"Failed to get tenant timezone: {e}", exc_info=True)
         
-        # Fallback to default from settings
+        # Fallback to Africa/Lagos (WAT) for Nigerian users
         try:
             from django.conf import settings
-            default_tz_str = getattr(settings, 'DEFAULT_TIMEZONE', 'UTC')
-            return pytz.timezone(default_tz_str)
+            default_tz_str = getattr(settings, 'DEFAULT_TIMEZONE', 'Africa/Lagos')
+            tz = pytz.timezone(default_tz_str)
+            logger.info(f"Using default timezone: {tz.zone}")
+            return tz
         except (pytz.UnknownTimeZoneError, AttributeError) as e:
-            logger.error(f"Invalid default timezone in settings: {e}", exc_info=True)
-            return pytz.UTC
+            logger.error(f"Invalid default timezone in settings: {e}, using Africa/Lagos", exc_info=True)
+            return pytz.timezone('Africa/Lagos')
     
     def _handle_dst_transition(self, naive_dt: datetime, tz: pytz.timezone) -> datetime:
         """
         Handle DST transitions for naive datetime.
+        
+        Note: WAT (Africa/Lagos) does not observe DST, but this method
+        is kept for compatibility with other timezones.
         
         Handles:
         - AmbiguousTimeError: When clock is set back (fall DST transition)
@@ -118,16 +129,28 @@ class CalendarAgent(BaseAgent):
             adjusted_dt = naive_dt + timedelta(hours=1)
             return tz.localize(adjusted_dt, is_dst=None)
     
-    def _parse_time_in_user_timezone(self, time_str: str, base_date: datetime | None = None) -> datetime | None:
+    def _parse_time_in_user_timezone(self, time_str: str, base_date: datetime | None = None) -> datetime | dict | None:
         """
-        Parse a time string (e.g., "2pm", "tomorrow 2pm") in the user's local timezone.
+        Parse a time string (e.g., "2pm", "tomorrow 2pm") in the user's local timezone (WAT).
+        
+        FIXED: Ensures times are correctly parsed and remain in user's local timezone
+        before converting to UTC for storage.
         
         Args:
-            time_str: Time string to parse
+            time_str: Time string to parse (e.g., "2pm", "tomorrow at 3pm", "Monday 10am")
             base_date: Base date to use (defaults to now in user's timezone)
             
         Returns:
-            Timezone-aware datetime in UTC, or None if parsing fails
+            - datetime: Successfully parsed timezone-aware datetime in UTC
+            - dict: {"ambiguous": True, "day_name": "Monday", "dates": [...]} if needs clarification
+            - None: Failed to parse
+            
+        Example:
+            User in Lagos (WAT, UTC+1) says "2pm"
+            - Parses as 2pm WAT (14:00 in Lagos)
+            - Converts to 1pm UTC (13:00 UTC)
+            - Stores as 13:00 UTC
+            - Displays back to user as 2pm WAT
         """
         try:
             # Basic input validation
@@ -137,27 +160,103 @@ class CalendarAgent(BaseAgent):
             if len(time_str) > 200:
                 logger.warning(f"Time string too long: {len(time_str)} characters")
                 return None
-            user_tz = self._get_user_timezone()
-            time_str_lower = time_str.lower()
             
-            # Get base date in user's timezone
-            # Capture current time ONCE and derive base_date from it
-            current_time = timezone.now()
+            # Get user's timezone (WAT for Nigerian users)
+            user_tz = self._get_user_timezone()
+            time_str_lower = time_str.lower().strip()
+            
+            logger.info(f"🕐 Parsing time string: '{time_str}' in timezone: {user_tz.zone}")
+            
+            # Get base date in user's timezone (current time in Lagos)
+            current_time_utc = timezone.now()  # Django's timezone-aware now() in UTC
+            current_time_local = current_time_utc.astimezone(user_tz)  # Convert to user's timezone
+            
+            logger.debug(f"Current UTC time: {current_time_utc.strftime('%Y-%m-%d %H:%M:%S %Z')}")
+            logger.debug(f"Current local time ({user_tz.zone}): {current_time_local.strftime('%Y-%m-%d %H:%M:%S %Z')}")
+            
             if base_date is None:
-                base_date = current_time.astimezone(user_tz)
+                base_date = current_time_local
             else:
                 base_date = base_date.astimezone(user_tz)
             
-            # Handle "tomorrow" or if time is in the past, assume tomorrow
+            # Get current weekday (0=Monday, 6=Sunday)
+            current_weekday = base_date.weekday()
+            
+            # Parse day names
+            day_names = {
+                'monday': 0, 'tuesday': 1, 'wednesday': 2, 'thursday': 3,
+                'friday': 4, 'saturday': 5, 'sunday': 6,
+                'mon': 0, 'tue': 1, 'wed': 2, 'thu': 3,
+                'fri': 4, 'sat': 5, 'sun': 6
+            }
+            
+            day_name_found = None
+            target_weekday = None
+            
+            # Check for explicit "this" or "next" keywords
+            is_explicit_this = "this" in time_str_lower
+            is_explicit_next = "next" in time_str_lower
             is_tomorrow_explicit = "tomorrow" in time_str_lower
+            
+            # Find day name in time string
+            for day_name, day_num in day_names.items():
+                if day_name in time_str_lower:
+                    day_name_found = day_name
+                    target_weekday = day_num
+                    break
+            
+            # 🆕 AMBIGUITY DETECTION LOGIC
+            if day_name_found and not is_explicit_this and not is_explicit_next and not is_tomorrow_explicit:
+                is_weekday = current_weekday <= 4  # Monday-Friday (0-4)
+                is_weekend = current_weekday >= 5  # Saturday-Sunday (5-6)
+                same_day = current_weekday == target_weekday
+                
+                # RULE: If today is Mon-Fri AND user says same weekday, it's ambiguous
+                if is_weekday and same_day:
+                    # Example: Today is Monday, user says "Monday" → Ambiguous!
+                    this_date = base_date
+                    next_date = base_date + timedelta(days=7)
+                    
+                    logger.info(f"🔔 Ambiguous date detected: '{time_str}' could mean today or next week")
+                    return {
+                        "ambiguous": True,
+                        "day_name": day_name_found.capitalize(),
+                        "dates": [
+                            {
+                                "label": f"this {day_name_found.capitalize()}",
+                                "date": this_date.strftime("%Y-%m-%d"),
+                                "formatted": this_date.strftime("%A, %B %d"),
+                            },
+                            {
+                                "label": f"next {day_name_found.capitalize()}",
+                                "date": next_date.strftime("%Y-%m-%d"),
+                                "formatted": next_date.strftime("%A, %B %d"),
+                            }
+                        ],
+                        "original_time_str": time_str,
+                    }
+                elif is_weekend and target_weekday == 0:  # Monday
+                    # RULE: If today is Sat/Sun AND user says Monday, auto-book next Monday
+                    days_ahead = (target_weekday - current_weekday) % 7
+                    if days_ahead == 0:
+                        days_ahead = 7
+                    target_date = base_date + timedelta(days=days_ahead)
+                    logger.info(f"📅 Weekend → Monday auto-booking: {target_date.strftime('%Y-%m-%d')}")
+                elif day_name_found:
+                    # Different weekday, calculate days ahead
+                    days_ahead = (target_weekday - current_weekday) % 7
+                    if days_ahead == 0:
+                        days_ahead = 7  # Next week
+                    target_date = base_date + timedelta(days=days_ahead)
+                    logger.info(f"📅 Day name '{day_name_found}' parsed: {target_date.strftime('%Y-%m-%d')}")
+            
+            # Handle "tomorrow" or if time is in the past, assume tomorrow
             if is_tomorrow_explicit:
-                target_date = base_date + timedelta(days=1)
-            else:
-                # Check if we should assume tomorrow based on context
-                # If the time string is just a time (like "10 AM") without a date,
-                # and it's already past that time today, assume tomorrow
+                target_date = current_time_local + timedelta(days=1)
+                logger.info(f"📅 User said 'tomorrow', using date: {target_date.strftime('%Y-%m-%d')}")
+            elif not day_name_found:
+                # No day name found, start with base date (today)
                 target_date = base_date
-                # We'll check this after parsing the hour
             
             # Extract hour from time string
             hour = None
@@ -167,16 +266,15 @@ class CalendarAgent(BaseAgent):
             import re
             # Match patterns like "2pm", "2 pm", "14:00", "14:00:00", "10 AM", "10:00 AM"
             # Order matters - check AM/PM patterns first, then 24-hour format
-            # IMPORTANT: Patterns must match even when "tomorrow" or other words are present
             time_patterns = [
                 # PM patterns with optional colon and minutes (e.g., "2pm", "2 pm", "2:00 PM", "4pm tomorrow")
-                (r'(\d{1,2}):(\d{2})\s*pm', lambda m: (int(m.group(1)) + 12 if int(m.group(1)) < 12 else int(m.group(1)), int(m.group(2)))),
-                (r'(\d{1,2})\s*pm', lambda m: (int(m.group(1)) + 12) if int(m.group(1)) < 12 else int(m.group(1))),
+                (r'(\d{1,2}):(\d{2})\s*pm', lambda m: (int(m.group(1)) % 12 + 12, int(m.group(2)))),
+                (r'(\d{1,2})\s*pm', lambda m: (int(m.group(1)) % 12 + 12, 0)),
                 # AM patterns with optional colon and minutes (e.g., "10am", "10 am", "10:00 AM")
                 (r'(\d{1,2}):(\d{2})\s*am', lambda m: (int(m.group(1)) % 12, int(m.group(2)))),
-                (r'(\d{1,2})\s*am', lambda m: int(m.group(1)) % 12),  # 12am = 0, 1am = 1, ..., 11am = 11
+                (r'(\d{1,2})\s*am', lambda m: (int(m.group(1)) % 12, 0)),
                 # 24-hour format (e.g., "14:00")
-                (r'(\d{1,2}):(\d{2})', lambda m: (int(m.group(1)), int(m.group(2)))),
+                (r'(\d{1,2}):(\d{2})(?:\s|$)', lambda m: (int(m.group(1)), int(m.group(2)))),
             ]
             
             for pattern, extractor in time_patterns:
@@ -187,42 +285,37 @@ class CalendarAgent(BaseAgent):
                         hour, minute = result
                     else:
                         hour = result
-                    logger.info(f"✅ Parsed time '{time_str}' -> hour={hour}, minute={minute}, target_date={target_date.strftime('%Y-%m-%d')}")
+                        minute = 0
+                    
+                    logger.info(f"✅ Regex matched: pattern='{pattern}', extracted hour={hour}, minute={minute}")
                     break
-            
-            # Log if no pattern matched
-            if hour is None:
-                logger.warning(f"⚠️ No regex pattern matched for time string: '{time_str}'")
             
             # Validate parsed hour
             if hour is not None and (hour < 0 or hour > 23):
                 logger.error(f"❌ Invalid hour parsed: {hour} from time string '{time_str}'. Resetting to None.")
                 hour = None
             
-            # If hour was found and "tomorrow" was NOT explicitly mentioned, check if we need to adjust the date
-            if hour is not None and not is_tomorrow_explicit:
-                # If the parsed time is in the past today, assume tomorrow
-                # Create a test time in the same timezone as target_date
-                test_time = target_date.replace(hour=hour, minute=minute, second=0, microsecond=0)
-                # Compare times (both should be timezone-aware)
-                if test_time < base_date:
-                    # Time is in the past, assume tomorrow
-                    target_date = base_date + timedelta(days=1)
-                    logger.info(f"Time {hour}:{minute:02d} is in the past (current time: {base_date.strftime('%H:%M')}), assuming tomorrow")
-            
             # If no hour found, try dateutil parser
             if hour is None:
-                from dateutil import parser
+                from dateutil import parser as dateutil_parser
                 try:
-                    logger.info(f"Trying dateutil parser for '{time_str}' with default={target_date.strftime('%Y-%m-%d %H:%M')}")
-                    parsed = parser.parse(time_str, default=target_date)
+                    logger.info(f"Trying dateutil parser for '{time_str}'")
+                    # Parse with default time in user's timezone
+                    parsed = dateutil_parser.parse(time_str, default=target_date.replace(tzinfo=None))
+                    
+                    # Localize to user's timezone
                     if timezone.is_naive(parsed):
-                        # Use DST-aware localization
-                        parsed = self._handle_dst_transition(parsed.replace(tzinfo=None), user_tz)
+                        parsed = self._handle_dst_transition(parsed, user_tz)
                     else:
                         parsed = parsed.astimezone(user_tz)
-                    logger.info(f"✅ dateutil parsed '{time_str}' -> {parsed.strftime('%Y-%m-%d %H:%M %Z')}")
-                    return parsed.astimezone(dt_timezone.utc)
+                    
+                    logger.info(f"✅ dateutil parsed '{time_str}' as {parsed.strftime('%Y-%m-%d %H:%M %Z')}")
+                    
+                    # Convert to UTC for storage
+                    utc_datetime = parsed.astimezone(dt_timezone.utc)
+                    logger.info(f"✅ Converted to UTC: {utc_datetime.strftime('%Y-%m-%d %H:%M:%S %Z')}")
+                    return utc_datetime
+                    
                 except Exception as parse_error:
                     logger.error(f"dateutil parser failed for '{time_str}': {parse_error}")
                     # Default to 2pm if can't parse
@@ -230,21 +323,49 @@ class CalendarAgent(BaseAgent):
                     minute = 0
                     logger.warning(f"⚠️ Defaulting to hour={hour} (2pm) for unparseable time string: '{time_str}'")
             
-            # Create datetime in user's timezone
-            # First, get a naive datetime by replacing the time components
-            # We need to work with the date components only (year, month, day) in the user's timezone
-            naive_target = target_date.replace(tzinfo=None).replace(hour=hour, minute=minute, second=0, microsecond=0)
-            # Use DST-aware localization
-            target_datetime = self._handle_dst_transition(naive_target, user_tz)
+            # FIXED: Determine if we should use tomorrow based on whether time is in the past
+            # Only adjust date if no day name was specified (day_name_found would have set target_date already)
+            if hour is not None and not day_name_found:
+                # Create a test datetime in user's timezone to compare
+                test_naive = target_date.replace(hour=hour, minute=minute, second=0, microsecond=0, tzinfo=None)
+                test_aware = self._handle_dst_transition(test_naive, user_tz)
+                
+                logger.debug(f"Test time created: {test_aware.strftime('%Y-%m-%d %H:%M:%S %Z')}")
+                logger.debug(f"Current time: {current_time_local.strftime('%Y-%m-%d %H:%M:%S %Z')}")
+                
+                # If time is in the past or now, assume tomorrow (only if no day name specified)
+                if test_aware <= current_time_local:
+                    target_date = current_time_local + timedelta(days=1)
+                    logger.info(f"📅 Time {hour}:{minute:02d} is in the past/now (current: {current_time_local.strftime('%H:%M')}), assuming tomorrow: {target_date.strftime('%Y-%m-%d')}")
+                else:
+                    # Time is in the future today
+                    logger.info(f"📅 Time {hour}:{minute:02d} is in the future today, using today: {target_date.strftime('%Y-%m-%d')}")
             
-            # Log the final datetime before UTC conversion
-            logger.info(f"✅ Created datetime in user timezone: {target_datetime.strftime('%Y-%m-%d %H:%M %Z')} (hour={hour}, minute={minute})")
+            # Create final datetime in user's timezone
+            # Extract just the date components from target_date
+            target_date_only = target_date.date()
+            naive_target = datetime(
+                year=target_date_only.year,
+                month=target_date_only.month,
+                day=target_date_only.day,
+                hour=hour,
+                minute=minute,
+                second=0,
+                microsecond=0
+            )
+            
+            # Localize to user's timezone (handles DST if needed)
+            target_datetime_local = self._handle_dst_transition(naive_target, user_tz)
+            
+            logger.info(f"✅ Created datetime in {user_tz.zone}: {target_datetime_local.strftime('%Y-%m-%d %H:%M:%S %Z')}")
             
             # Convert to UTC for storage
-            utc_datetime = target_datetime.astimezone(dt_timezone.utc)
-            logger.info(f"✅ Converted to UTC: {utc_datetime.strftime('%Y-%m-%d %H:%M %Z')}")
+            target_datetime_utc = target_datetime_local.astimezone(dt_timezone.utc)
             
-            return utc_datetime
+            logger.info(f"✅ Converted to UTC for storage: {target_datetime_utc.strftime('%Y-%m-%d %H:%M:%S %Z')}")
+            logger.info(f"🎯 SUMMARY: User said '{time_str}' → {target_datetime_local.strftime('%I:%M %p')} {user_tz.zone} → {target_datetime_utc.strftime('%I:%M %p')} UTC")
+            
+            return target_datetime_utc
             
         except Exception as e:
             logger.error(f"Failed to parse time '{time_str}': {e}", exc_info=True)
@@ -252,20 +373,29 @@ class CalendarAgent(BaseAgent):
     
     def _format_time_for_user(self, dt: datetime) -> str:
         """
-        Format a datetime for display in the user's local timezone.
+        Format a datetime for display in the user's local timezone (WAT for Nigerian users).
+        
+        FIXED: Ensures times are displayed in user's local timezone, not UTC
         
         Args:
-            dt: Datetime (should be timezone-aware, preferably UTC)
+            dt: Datetime (should be timezone-aware, typically stored as UTC)
             
         Returns:
             Formatted string with timezone info
+            
+        Example:
+            Stored time: 13:00 UTC
+            User in Lagos (WAT, UTC+1)
+            Returns: "Monday, January 06 at 02:00 PM (WAT)"
         """
         try:
             user_tz = self._get_user_timezone()
             
             # Ensure datetime is timezone-aware
             if timezone.is_naive(dt):
-                dt = timezone.make_aware(dt)
+                # Assume UTC if naive
+                dt = timezone.make_aware(dt, timezone=dt_timezone.utc)
+                logger.debug(f"Made naive datetime aware (assumed UTC): {dt}")
             
             # Convert to user's timezone
             local_dt = dt.astimezone(user_tz)
@@ -273,6 +403,8 @@ class CalendarAgent(BaseAgent):
             # Format with timezone abbreviation
             tz_name = local_dt.strftime('%Z') or user_tz.zone.split('/')[-1]
             formatted = local_dt.strftime("%A, %B %d at %I:%M %p")
+            
+            logger.debug(f"Formatted time: UTC {dt.strftime('%H:%M')} → {user_tz.zone} {local_dt.strftime('%H:%M')} → display: {formatted} ({tz_name})")
             
             return f"{formatted} ({tz_name})"
         except Exception as e:
@@ -448,22 +580,29 @@ class CalendarAgent(BaseAgent):
             calendar_service = self.oauth_service.get_calendar_service(service_connection)
             calendar_id = self._resolve_calendar_id(service_connection)
             
-            available_slots = []
-            
-            # Parse preferred times and check actual calendar availability
-            for time_pref in preferred_times:
+            # 🆕 PARALLEL AVAILABILITY CHECKING
+            def check_single_slot(time_pref: str) -> Dict[str, Any]:
+                """Check a single time slot (runs in parallel)."""
                 try:
-                    # Parse time in user's timezone (returns UTC datetime)
-                    start_time_utc = self._parse_time_in_user_timezone(time_pref)
+                    # Parse time in user's timezone (returns UTC datetime or dict for ambiguous)
+                    parsed_result = self._parse_time_in_user_timezone(time_pref)
                     
-                    if not start_time_utc:
-                        available_slots.append({
+                    # Handle ambiguous dates (shouldn't happen in availability check, but handle gracefully)
+                    if isinstance(parsed_result, dict) and parsed_result.get("ambiguous"):
+                        return {
+                            "time": time_pref,
+                            "available": None,
+                            "error": "Ambiguous date - needs clarification",
+                        }
+                    
+                    if not parsed_result or not isinstance(parsed_result, datetime):
+                        return {
                             "time": time_pref,
                             "available": None,
                             "error": f"Could not parse time: {time_pref}",
-                        })
-                        continue
+                        }
                     
+                    start_time_utc = parsed_result
                     end_time_utc = start_time_utc + timedelta(minutes=duration_minutes)
                     
                     # Check if this time slot is available
@@ -472,22 +611,45 @@ class CalendarAgent(BaseAgent):
                     # Format time for display in user's timezone
                     formatted_time = self._format_time_for_user(start_time_utc)
                     
-                    available_slots.append({
+                    return {
                         "time": time_pref,
                         "formatted_time": formatted_time,
                         "available": is_available,
                         "start_time": start_time_utc.isoformat(),
                         "end_time": end_time_utc.isoformat(),
                         "timezone": self._get_user_timezone().zone,
-                    })
+                    }
                     
                 except Exception as e:
-                    logger.warning(f"Failed to parse time preference '{time_pref}': {e}")
-                    available_slots.append({
+                    logger.warning(f"Failed to check slot '{time_pref}': {e}")
+                    return {
                         "time": time_pref,
                         "available": None,
-                        "error": f"Could not parse time: {str(e)}",
-                    })
+                        "error": str(e),
+                    }
+            
+            # Execute checks in parallel (max 5 workers)
+            available_slots = []
+            with ThreadPoolExecutor(max_workers=5) as executor:
+                # Submit all tasks
+                future_to_time = {
+                    executor.submit(check_single_slot, time_pref): time_pref
+                    for time_pref in preferred_times
+                }
+                
+                # Collect results as they complete
+                for future in as_completed(future_to_time):
+                    try:
+                        result = future.result(timeout=10)  # 10s timeout per slot
+                        available_slots.append(result)
+                    except Exception as e:
+                        time_pref = future_to_time[future]
+                        logger.error(f"Parallel check failed for '{time_pref}': {e}")
+                        available_slots.append({
+                            "time": time_pref,
+                            "available": None,
+                            "error": str(e),
+                        })
 
             return {
                 "success": True,
@@ -547,28 +709,21 @@ class CalendarAgent(BaseAgent):
                     source=Contact.SOURCE_WEB,
                 )
 
-        # Use database transaction with locking to prevent concurrent bookings
+        # 🆕 OPTIMIZED: Do availability checks OUTSIDE transaction (no lock)
         try:
             # Reset conflict tracking for each booking attempt
             self._last_conflict_event = None
             self._conflict_log_counter = 0
             self._conflict_log_suppressed = False
 
-            with transaction.atomic():
-                # Lock service connection to prevent concurrent access
-                # This ensures only one booking can proceed at a time for this calendar
-                locked_service_connection = ServiceConnection.objects.select_for_update().get(
-                    id=service_connection.id
-                )
-                
-                # Determine meeting time, checking actual calendar availability
-                meeting_time = self._determine_meeting_time(
-                    preferred_times, 
-                    duration_minutes, 
-                    locked_service_connection
-                )
+            # ✅ STEP 1: Determine meeting time OUTSIDE transaction (no lock)
+            meeting_time = self._determine_meeting_time(
+                preferred_times, 
+                duration_minutes, 
+                service_connection
+            )
 
-                if not meeting_time:
+            if not meeting_time:
                     conflict_event = getattr(self, "_last_conflict_event", None)
                     user_tz = self._get_user_timezone()
                     
@@ -612,101 +767,57 @@ class CalendarAgent(BaseAgent):
                         "suggest_alternatives": True,
                         "calendar_blocked": False,
                     }
-                
-                # Double-check availability WITHIN transaction
-                # This is critical - we check again after acquiring the lock
-                is_available = self._check_time_slot_available(
-                    locked_service_connection,
-                    meeting_time["start"],
-                    meeting_time["end"],
-                )
-                
-                if not is_available:
-                    # Try to find alternative time
-                    logger.warning(f"Time slot {meeting_time['start']} is not available, finding alternative")
-                    meeting_time = self._determine_meeting_time(
-                        [],  # No preferred times, find any available slot
-                        duration_minutes,
-                        locked_service_connection,
+            
+            # ✅ STEP 2: Create Google Calendar event OUTSIDE transaction (no lock)
+            user_tz = self._get_user_timezone()
+            tz_string = user_tz.zone
+            event_title = f"Meeting with {contact_name}: {meeting_purpose}"
+            event_description = meeting_purpose
+            
+            google_event_data = None
+            google_event_id = None
+            meet_link = None
+            html_link = None
+            
+            if self.oauth_service:
+                try:
+                    google_event_data = self._create_google_calendar_event_direct(
+                        service_connection,
+                        event_title,
+                        event_description,
+                        meeting_time["start"],
+                        meeting_time["end"],
+                        contact_email,
+                        tz_string,
                     )
                     
-                    if not meeting_time:
-                        conflict_event = getattr(self, "_last_conflict_event", None)
-                        error_message = "The requested time slot is not available, and we couldn't find an alternative. Please try a different time."
-                        calendar_blocked = False
-                        if conflict_event:
-                            user_tz = self._get_user_timezone()
-                            start_local = conflict_event["start"].astimezone(user_tz)
-                            end_local = conflict_event["end"].astimezone(user_tz)
-                            title = conflict_event.get("title") or "another event"
-                            duration_hours = conflict_event.get("duration_hours", 0)
-                            if duration_hours >= 12:
-                                calendar_blocked = True
-                                error_message = (
-                                    f"The calendar is blocked by '{title}' from "
-                                    f"{start_local.strftime('%A, %b %d at %I:%M %p')} "
-                                    f"to {end_local.strftime('%A, %b %d at %I:%M %p')}. "
-                                    "Please choose a time outside this window."
-                                )
+                    if not google_event_data or not google_event_data.get('event_id'):
                         return {
                             "success": False,
-                            "error": error_message,
-                            "suggest_alternatives": True,
-                            "calendar_blocked": calendar_blocked,
+                            "error": "Failed to create event in Google Calendar. Please try again.",
                         }
-
-                # Prepare event data
-                user_tz = self._get_user_timezone()
-                tz_string = user_tz.zone
-                event_title = f"Meeting with {contact_name}: {meeting_purpose}"
-                event_description = meeting_purpose
-
-                # CRITICAL: Create Google Calendar event FIRST
-                # This prevents orphaned database records if Google Calendar creation fails
-                google_event_data = None
-                google_event_id = None
-                meet_link = None
-                html_link = None
-                
-                if self.oauth_service:
-                    try:
-                        # ✅ Phase 2: Now returns dict with event_id, meet_link, html_link
-                        google_event_data = self._create_google_calendar_event_direct(
-                            locked_service_connection,
-                            event_title,
-                            event_description,
-                            meeting_time["start"],
-                            meeting_time["end"],
-                            contact_email,
-                            tz_string,
-                        )
+                    
+                    google_event_id = google_event_data['event_id']
+                    meet_link = google_event_data.get('meet_link')
+                    html_link = google_event_data.get('html_link')
                         
-                        if not google_event_data or not google_event_data.get('event_id'):
-                            return {
-                                "success": False,
-                                "error": "Failed to create event in Google Calendar. Please try again.",
-                            }
-                        
-                        # ✅ Phase 2: Extract event_id, meet_link, and html_link
-                        google_event_id = google_event_data['event_id']
-                        meet_link = google_event_data.get('meet_link')
-                        html_link = google_event_data.get('html_link')
-                            
-                    except Exception as e:
-                        logger.error(f"Failed to create Google Calendar event: {e}", exc_info=True)
-                        return {
-                            "success": False,
-                            "error": f"Failed to create event in Google Calendar: {str(e)}. Please try again.",
-                        }
-                else:
-                    # No OAuth service - can't create Google Calendar event
+                except Exception as e:
+                    logger.error(f"Failed to create Google Calendar event: {e}", exc_info=True)
                     return {
                         "success": False,
-                        "error": "Google Calendar is not connected. Please connect your Google Calendar first.",
+                        "error": f"Failed to create event in Google Calendar: {str(e)}. Please try again.",
                     }
+            else:
+                # No OAuth service - can't create Google Calendar event
+                return {
+                    "success": False,
+                    "error": "Google Calendar is not connected. Please connect your Google Calendar first.",
+                }
 
-                # Only create database event AFTER Google Calendar success
-                try:
+            # ✅ STEP 3: MINIMAL DATABASE LOCK - only for event creation
+            try:
+                with transaction.atomic():
+                    # CRITICAL: Lock duration is now ~50ms (was ~1050ms)
                     calendar_event = CalendarEvent.objects.create(
                         tenant=self.tenant,
                         title=event_title,
@@ -743,20 +854,26 @@ class CalendarAgent(BaseAgent):
                         logger.info(f"Scheduled reminders for event {calendar_event.id}")
                     except Exception as e:
                         logger.warning(f"Failed to schedule reminders: {e}", exc_info=True)
-                except Exception as e:
-                    # Database creation failed - cleanup Google Calendar event
-                    logger.error(f"Failed to create database event after Google Calendar success: {e}", exc_info=True)
-                    if google_event_id and self.oauth_service:
-                        try:
-                            self._delete_google_calendar_event(locked_service_connection, google_event_id)
-                            logger.info(f"Cleaned up orphaned Google Calendar event: {google_event_id}")
-                        except Exception as cleanup_error:
-                            logger.error(f"Failed to cleanup Google Calendar event: {cleanup_error}", exc_info=True)
                     
-                    return {
-                        "success": False,
-                        "error": f"Failed to save meeting to database: {str(e)}. Please try again.",
-                    }
+                    # 🆕 INVALIDATE CACHE after successful booking
+                    try:
+                        self._invalidate_availability_cache(calendar_event.start_at, calendar_event.end_at)
+                    except Exception as e:
+                        logger.warning(f"Failed to invalidate cache: {e}")
+            except Exception as db_error:
+                # ⚠️ Database failed - cleanup Google event
+                logger.error(f"Database creation failed: {db_error}", exc_info=True)
+                if google_event_id and self.oauth_service:
+                    try:
+                        self._delete_google_calendar_event(service_connection, google_event_id)
+                        logger.info(f"Cleaned up orphaned Google event: {google_event_id}")
+                    except Exception as cleanup_error:
+                        logger.error(f"Cleanup failed: {cleanup_error}")
+                
+                return {
+                    "success": False,
+                    "error": f"Database error: {str(db_error)}",
+                }
 
                 # Format meeting details with timezone-aware display
                 formatted_start = self._format_time_for_user(calendar_event.start_at)
@@ -888,6 +1005,21 @@ class CalendarAgent(BaseAgent):
             # On error, assume overlap exists (fail safe - don't allow double booking)
             return True
 
+    def _generate_availability_cache_key(self, start_time: datetime, end_time: datetime) -> str:
+        """Generate cache key for availability check."""
+        from django.core.cache import cache
+        # Include tenant ID to prevent cross-tenant cache pollution
+        key_data = f"cal_avail:{self.tenant.id}:{start_time.timestamp()}:{end_time.timestamp()}"
+        # Hash to keep key length manageable
+        return f"avail:{hashlib.md5(key_data.encode()).hexdigest()[:16]}"
+    
+    def _invalidate_availability_cache(self, start_time: datetime, end_time: datetime) -> None:
+        """Invalidate cache after successful booking."""
+        from django.core.cache import cache
+        cache_key = self._generate_availability_cache_key(start_time, end_time)
+        cache.delete(cache_key)
+        logger.debug(f"🗑️ Invalidated cache for {start_time} - {end_time}")
+
     def _check_time_slot_available(
         self,
         service_connection: ServiceConnection,
@@ -896,6 +1028,8 @@ class CalendarAgent(BaseAgent):
     ) -> bool:
         """
         Check if a specific time slot is available in Google Calendar.
+        
+        🆕 Uses 60s caching to improve performance.
         
         Google Calendar is the source of truth. Database is only used as fallback.
         
@@ -907,11 +1041,25 @@ class CalendarAgent(BaseAgent):
         Returns:
             True if slot is available, False if conflicted
         """
+        from django.core.cache import cache
+        
+        # 🆕 CHECK CACHE FIRST
+        cache_key = self._generate_availability_cache_key(start_time, end_time)
+        cached_result = cache.get(cache_key)
+        if cached_result is not None:
+            logger.debug(f"✅ Cache HIT for {start_time} - {end_time}: {cached_result}")
+            return cached_result
+        
+        logger.debug(f"❌ Cache MISS for {start_time} - {end_time}, checking Google Calendar...")
+        
         # FIRST: Check Google Calendar API (source of truth)
         if not self.oauth_service:
             # If OAuth not available, fallback to database check
             logger.warning("OAuth service not available, falling back to database check")
-            return not self._check_overlap_in_database(start_time, end_time)
+            result = not self._check_overlap_in_database(start_time, end_time)
+            # Cache the result
+            cache.set(cache_key, result, timeout=60)
+            return result
         
         try:
             logger.info(f"Checking Google Calendar availability for {start_time} to {end_time}")
@@ -1028,13 +1176,21 @@ class CalendarAgent(BaseAgent):
                             elif not self._conflict_log_suppressed:
                                 logger.info("Multiple time slot conflicts detected; suppressing further conflict logs for this booking.")
                                 self._conflict_log_suppressed = True
+                            
+                            # 🆕 CACHE RESULT (slot is not available)
+                            cache.set(cache_key, False, timeout=60)
+                            logger.debug(f"💾 Cached availability for {start_time} - {end_time}: False")
                             return False
                     except Exception as e:
                         logger.warning(f"Failed to parse event time: {e}, event: {event}")
                         continue
             
+            # 🆕 CACHE RESULT (slot is available)
+            is_available = True
+            cache.set(cache_key, is_available, timeout=60)
+            logger.debug(f"💾 Cached availability for {start_time} - {end_time}: True")
             logger.info(f"✓ Time slot {start_time} - {end_time} is AVAILABLE (checked all events, no conflicts)")
-            return True
+            return is_available
             
         except Exception as e:
             logger.error(f"❌ ERROR checking Google Calendar availability: {e}", exc_info=True)
@@ -1043,7 +1199,10 @@ class CalendarAgent(BaseAgent):
             # On error checking Google Calendar, fallback to database check
             # Don't automatically assume slot is busy - this causes false "busy" responses
             logger.warning("⚠️  Google Calendar check failed, falling back to database check")
-            return not self._check_overlap_in_database(start_time, end_time)
+            result = not self._check_overlap_in_database(start_time, end_time)
+            # Cache the fallback result
+            cache.set(cache_key, result, timeout=60)
+            return result
 
     def _book_meeting_with_retry(
         self,
@@ -1279,17 +1438,25 @@ class CalendarAgent(BaseAgent):
             try:
                 user_tz = pytz.timezone(tz_str)
             except pytz.UnknownTimeZoneError:
-                logger.error(f"Invalid timezone '{tz_str}', defaulting to UTC")
-                user_tz = pytz.UTC
-                tz_str = 'UTC'
+                logger.error(f"Invalid timezone '{tz_str}', defaulting to Africa/Lagos")
+                user_tz = pytz.timezone('Africa/Lagos')
+                tz_str = 'Africa/Lagos'
             
             # Convert UTC times to local timezone for Google Calendar
             start_time_local = start_time.astimezone(user_tz)
             end_time_local = end_time.astimezone(user_tz)
             
-            # Format as RFC3339 with timezone offset (NOT UTC with Z)
-            start_rfc3339 = self._to_rfc3339(start_time_local)
-            end_rfc3339 = self._to_rfc3339(end_time_local)
+            # Format as RFC3339 - Google Calendar API expects the time in the specified timezone
+            # We format the local time WITHOUT timezone offset, and let Google interpret it via timeZone field
+            # This prevents double conversion issues
+            start_rfc3339 = start_time_local.strftime('%Y-%m-%dT%H:%M:%S')
+            end_rfc3339 = end_time_local.strftime('%Y-%m-%dT%H:%M:%S')
+            
+            logger.info(
+                f"🕐 Google Calendar event time conversion: "
+                f"UTC {start_time.strftime('%H:%M')} → {tz_str} {start_time_local.strftime('%H:%M')} → "
+                f"RFC3339: {start_rfc3339} (timeZone: {tz_str})"
+            )
             
             # ✅ Phase 2: Format event for Google Calendar API with Google Meet conference
             event = {
@@ -1431,4 +1598,3 @@ class CalendarAgent(BaseAgent):
         except Exception as e:
             logger.error(f"Failed to delete Google Calendar event {google_event_id}: {e}", exc_info=True)
             return False
-

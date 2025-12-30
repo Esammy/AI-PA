@@ -173,10 +173,11 @@ class ConversationHistoryView(APIView):
             )
         
         # Get boss assistant conversations (not public chat)
+        # Sort by starred first, then by occurred_at
         conversations = Conversation.objects.filter(
             tenant=tenant,
             agent_role=ROLE_BOSS_ASSISTANT
-        ).order_by('-occurred_at')[:50]
+        ).order_by('-is_starred', '-occurred_at')[:50]
         
         conversation_list = []
         for conv in conversations:
@@ -200,6 +201,7 @@ class ConversationHistoryView(APIView):
                 'occurred_at': conv.occurred_at.isoformat(),
                 'message_count': message_count,
                 'sentiment': conv.sentiment,
+                'is_starred': conv.is_starred,
             })
         
         logger.info(f"Returning {len(conversation_list)} conversations for tenant {tenant.slug}")
@@ -247,3 +249,77 @@ class ConversationDetailView(APIView):
             'sentiment': conversation.sentiment,
             'urgency_level': conversation.urgency_level,
         })
+    
+    def delete(self, request, conversation_id):
+        """Delete a conversation."""
+        # Get tenant from request
+        tenant = getattr(request, 'tenant', None)
+        
+        if not tenant:
+            tenant_user = getattr(request, 'tenant_user', None)
+            if tenant_user:
+                tenant = tenant_user.tenant
+        
+        if not tenant:
+            return Response(
+                {'error': 'Tenant not found'},
+                status=status.HTTP_404_NOT_FOUND
+            )
+        
+        # Get conversation
+        conversation = get_object_or_404(
+            Conversation,
+            tenant=tenant,
+            id=conversation_id
+        )
+        
+        logger.info(f"Deleting conversation {conversation_id} for tenant {tenant.slug}")
+        
+        # Delete the conversation
+        conversation.delete()
+        
+        return Response(
+            {'success': True, 'message': 'Conversation deleted successfully'},
+            status=status.HTTP_200_OK
+        )
+    
+    def patch(self, request, conversation_id):
+        """Update conversation (rename, star/unstar)."""
+        # Get tenant from request
+        tenant = getattr(request, 'tenant', None)
+        
+        if not tenant:
+            tenant_user = getattr(request, 'tenant_user', None)
+            if tenant_user:
+                tenant = tenant_user.tenant
+        
+        if not tenant:
+            return Response(
+                {'error': 'Tenant not found'},
+                status=status.HTTP_404_NOT_FOUND
+            )
+        
+        # Get conversation
+        conversation = get_object_or_404(
+            Conversation,
+            tenant=tenant,
+            id=conversation_id
+        )
+        
+        # Update fields
+        if 'subject' in request.data:
+            conversation.subject = request.data['subject'][:255]  # Limit to 255 chars
+        
+        if 'is_starred' in request.data:
+            conversation.is_starred = bool(request.data['is_starred'])
+        
+        conversation.save(update_fields=['subject', 'is_starred'])
+        
+        logger.info(f"Updated conversation {conversation_id} for tenant {tenant.slug}")
+        
+        return Response({
+            'success': True,
+            'id': str(conversation.id),
+            'subject': conversation.subject,
+            'is_starred': conversation.is_starred,
+        }, status=status.HTTP_200_OK)

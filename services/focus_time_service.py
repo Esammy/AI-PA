@@ -274,6 +274,10 @@ class FocusTimeService:
             start_at=start_time,
             end_at=end_time,
             status=CalendarEvent.STATUS_SCHEDULED,
+            # Set required JSON fields to empty lists to avoid validation errors
+            related_documents=[],
+            action_items=[],
+            key_decisions=[],
             metadata={
                 "type": "focus_time",
                 "auto_created": True,

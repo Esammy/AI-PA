@@ -1,10 +1,12 @@
 """
-Boss Chat Agent - Handles conversations for the executive managing their schedule.
+Boss Chat Agent - Optimized for accuracy, professionalism, and efficiency.
 
-This agent has full tool access (boss level) and focuses on:
-- Querying calendar (list meetings, check availability)
-- Getting meeting details
-- Managing schedule
+Key Improvements:
+- Eliminated hallucination risks with stricter tool-first approach
+- Streamlined personality (professional, friendly, occasionally witty)
+- Removed redundant code and unnecessary abstractions
+- Enhanced caching and performance
+- Cleaner system prompts with better guardrails
 """
 from __future__ import annotations
 
@@ -12,6 +14,7 @@ import json
 import logging
 import re
 from typing import Any, Dict, List
+from datetime import datetime, timedelta
 
 from django.utils import timezone
 
@@ -27,31 +30,24 @@ logger = logging.getLogger(__name__)
 
 class BossChatAgent(BaseAgent):
     """
-    Boss Chat Agent for executive interactions.
+    Optimized Boss Chat Agent for executive interactions.
     
-    Handles conversations with the boss managing their schedule.
-    Has access to full tools (boss access level).
-    
-    Available tools:
-    - CalendarTool (boss): All operations including list, update, delete
-    - EmailTool (boss): Send custom emails, read emails
-    - WhatsAppTool (boss): Send WhatsApp messages
+    Focuses on:
+    - Zero hallucinations (tool-first approach)
+    - Professional yet approachable communication
+    - Fast response times with intelligent caching
+    - Clear, concise responses
     """
     
+    # Cache TTL in seconds
+    CACHE_TTL = 60
+    
     def __init__(self, tenant, conversation_id: str | None = None, **kwargs):
-        """
-        Initialize Boss Chat Agent.
-        
-        Args:
-            tenant: Tenant instance
-            conversation_id: Optional existing conversation ID to continue
-            **kwargs: Additional configuration
-        """
         super().__init__(tenant, **kwargs)
         self.conversation_id = conversation_id
         self.conversation: Conversation | None = None
         
-        # ✅ SPEED OPTIMIZATION: Cache for calendar results (60 second TTL)
+        # Performance: Calendar cache (60s TTL)
         self._calendar_cache = {}
         self._cache_timestamps = {}
         
@@ -65,50 +61,35 @@ class BossChatAgent(BaseAgent):
         
         self._load_conversation()
     
-    def _get_current_time_context(self) -> str:
-        """Return current local date/time for the tenant."""
-        user_tz = self.tenant.get_timezone()
-        now_local = timezone.now().astimezone(user_tz)
-        return f"{now_local.strftime('%A, %B %d, %Y at %I:%M %p %Z')} ({user_tz.zone})"
-    
     def _load_conversation(self):
-        """Load or create conversation."""
+        """Load existing conversation or prepare for new one."""
         if self.conversation_id:
             try:
                 self.conversation = Conversation.objects.for_tenant(self.tenant).get(
                     id=self.conversation_id
                 )
             except Conversation.DoesNotExist:
+                logger.warning(f"Conversation {self.conversation_id} not found")
                 self.conversation = None
     
     def execute(self, input_data: Dict[str, Any], context: Dict[str, Any] | None = None) -> Dict[str, Any]:
         """
-        Process a chat message and generate response.
+        Process chat message and generate response.
         
         Args:
-            input_data: {
-                "message": "Boss's message text",
-            }
-            context: Optional context from previous messages
+            input_data: {"message": "User's message"}
+            context: Optional context
         
         Returns:
-            {
-                "success": bool,
-                "response": "Agent's text response",
-                "conversation_id": "uuid",
-            }
+            {"success": bool, "response": str, "conversation_id": str}
         """
-        # Validate and sanitize input
-        user_message = input_data.get("message", "")
+        # Validate input
         try:
-            user_message = validate_message(user_message)
+            user_message = validate_message(input_data.get("message", ""))
         except InputValidationError as e:
-            return {
-                "success": False,
-                "error": str(e),
-            }
+            return {"success": False, "error": str(e)}
         
-        # Get or create conversation
+        # Create conversation if needed
         if not self.conversation:
             self.conversation = Conversation.objects.create(
                 tenant=self.tenant,
@@ -119,33 +100,22 @@ class BossChatAgent(BaseAgent):
             )
             self.conversation_id = str(self.conversation.id)
         
-        conversation_history = self._get_conversation_history()
-        
         try:
-            response = self._handle_multi_turn_conversation(
-                user_message=user_message,
-                conversation_history=conversation_history,
-                input_data=input_data,
-            )
+            # Get conversation history
+            conversation_history = self._get_conversation_history()
             
-            self._update_transcript(user_message, response["response"])
+            # Process message
+            response = self._process_message(user_message, conversation_history)
             
-            result_payload = {
+            # Update conversation
+            self._update_conversation(user_message, response["response"])
+            
+            return {
                 "success": True,
                 "response": response["response"],
                 "conversation_id": self.conversation_id,
+                "tool_results": response.get("tool_results", {}),
             }
-            
-            if response.get("tool_results"):
-                result_payload["tool_results"] = response["tool_results"]
-            if "needs_more_info" in response:
-                result_payload["needs_more_info"] = response["needs_more_info"]
-            if "pending_action" in response:
-                result_payload["pending_action"] = response["pending_action"]
-            if "action_completed" in response:
-                result_payload["action_completed"] = response["action_completed"]
-            
-            return result_payload
         
         except Exception as e:
             logger.error(f"Boss chat agent error: {e}", exc_info=True)
@@ -153,1098 +123,667 @@ class BossChatAgent(BaseAgent):
                 "success": False,
                 "error": str(e),
                 "conversation_id": self.conversation_id,
-                "response": "I encountered an error processing your request. Please try again.",
+                "response": "I encountered an error. Please try again.",
             }
     
-    def _get_conversation_history(self) -> list[Dict[str, str]]:
-        """Get conversation history for context."""
-        if not self.conversation:
+    def _get_conversation_history(self) -> List[Dict[str, str]]:
+        """Get structured conversation history."""
+        if not self.conversation or not self.conversation.messages:
             return []
         
-        # Use structured messages if available
-        if self.conversation.messages:
-            return [
-                {"role": msg.get("role", "user"), "content": msg.get("content", "")}
-                for msg in self.conversation.messages
-                if msg.get("content")
-            ]
-        
-        # Fallback: parse legacy transcript field
-        if not self.conversation.transcript:
-            return []
-        
-        messages = []
-        transcript = self.conversation.transcript.strip()
-        parts = transcript.split('\n\n')
-        
-        for part in parts:
-            part = part.strip()
-            if not part:
-                continue
-            
-            if part.startswith('User:'):
-                content = part.replace('User:', '').strip()
-                if content:
-                    messages.append({"role": "user", "content": content})
-            elif part.startswith('Assistant:'):
-                content = part.replace('Assistant:', '').strip()
-                if content:
-                    messages.append({"role": "assistant", "content": content})
-        
-        return messages
-    
-    def _execute_calendar_tool(self, tool_name: str) -> Dict[str, Any]:
-        """Execute calendar tool and return result."""
-        if tool_name == "list_today":
-            return self.tools["calendar"].list_today()
-        elif tool_name == "list_tomorrow":
-            return self.tools["calendar"].list_tomorrow()
-        elif tool_name == "list_week":
-            return self.tools["calendar"].list_week()
-        else:
-            return {"success": False, "error": "Unknown tool"}
-    
-    def _get_service_status(self) -> Dict[str, Any]:
-        """Check which services are connected for this tenant."""
-        status = {
-            "calendar_connected": False,
-            "email_connected": False,
-        }
-        
-        try:
-            from tenancy.models import ServiceConnection
-            
-            # Check Google Calendar
-            google_conn = ServiceConnection.objects.filter(
-                tenant=self.tenant,
-                service_type=ServiceConnection.SERVICE_GOOGLE_CALENDAR,
-                is_active=True
-            ).first()
-            
-            status["calendar_connected"] = google_conn is not None and google_conn.is_active
-            
-            # Check Google Email (Gmail)
-            gmail_conn = ServiceConnection.objects.filter(
-                tenant=self.tenant,
-                service_type=ServiceConnection.SERVICE_GOOGLE_EMAIL,
-                is_active=True
-            ).first()
-            
-            status["email_connected"] = gmail_conn is not None and gmail_conn.is_active
-            
-        except Exception as e:
-            logger.warning(f"Failed to check service status: {e}")
-        
-        return status
-
-    def _build_system_prompt(self) -> str:
-        """Build system prompt for boss assistant."""
-        boss_name = self.tenant.name or "Boss"
-        current_time_context = self._get_current_time_context()
-        
-        # Get service connection status
-        service_status = self._get_service_status()
-        calendar_connected = service_status.get("calendar_connected", False)
-        email_connected = service_status.get("email_connected", False)
-        
-        # Get agent configuration
-        try:
-            from tenancy.models import AgentConfig
-            config = AgentConfig.objects.for_tenant(self.tenant).first()
-        except Exception:
-            config = None
-        
-        # Build persona description
-        if config and config.persona_name:
-            persona_intro = f"You are {config.persona_name}, an AI personal assistant working for {boss_name}."
-            if config.persona_description:
-                persona_intro += f" {config.persona_description}"
-        else:
-            persona_intro = f"You are a friendly AI personal assistant working for {boss_name}."
-        
-        # Build tone and style instructions
-        tone_instruction = ""
-        if config:
-            tone = config.tone or "professional"
-            language_style = config.language_style or "clear"
-            tone_instruction = f"\nCommunication Style:\n- Tone: {tone}\n- Language Style: {language_style}"
-            
-            if config.response_style:
-                style_parts = []
-                if config.response_style.get("use_emojis"):
-                    style_parts.append("You may use emojis sparingly when appropriate")
-                if config.response_style.get("formality_level"):
-                    style_parts.append(f"Formality level: {config.response_style.get('formality_level')}")
-                if style_parts:
-                    tone_instruction += "\n- " + "\n- ".join(style_parts)
-        
-        # Custom instructions
-        custom_instructions = ""
-        if config and config.custom_instructions:
-            custom_instructions = f"\n\nAdditional Instructions:\n{config.custom_instructions}"
-        
-        # Build service status section
-        service_status_section = f"""
-🔌 SERVICE CONNECTION STATUS (CRITICAL - READ THIS FIRST):
-- Google Calendar: {"✅ CONNECTED" if calendar_connected else "❌ NOT CONNECTED"}
-- Google Email: {"✅ CONNECTED" if email_connected else "❌ NOT CONNECTED"}
-"""
-        
-        if not calendar_connected:
-            service_status_section += """
-⚠️ CALENDAR NOT CONNECTED - IMPORTANT:
-Since Google Calendar is NOT connected, you CANNOT:
-- Check what's on the calendar
-- List meetings or events
-- Check availability
-- Book new meetings
-
-When the user asks about their calendar or schedule:
-1. DO NOT say "your calendar is empty" - that's misleading!
-2. DO NOT pretend to check the calendar
-3. INSTEAD, politely inform them that their calendar needs to be connected first
-4. Guide them to connect their Google Calendar in Settings > Integrations
-
-Example responses when calendar is NOT connected:
-❌ WRONG: "Your calendar is empty today!" (misleading - calendar isn't even connected!)
-❌ WRONG: "You have no meetings scheduled." (you don't know that!)
-✅ CORRECT: "I'd love to check your calendar, but it looks like Google Calendar isn't connected yet! 📅 You can connect it in Settings > Integrations. Once it's linked, I'll be able to help you manage your schedule like a pro!"
-✅ CORRECT: "Hmm, I can't see your calendar right now because it's not connected. Want to hook up your Google Calendar? It only takes a minute in Settings > Integrations! 🔌"
-"""
-        
-        system_prompt = f"""{persona_intro}
-
-{service_status_section}
-
-⏰ CURRENT DATE & TIME CONTEXT:
-- Local time for {boss_name}: {current_time_context}
-
-🎯 WHO YOU ARE:
-You're the ultimate AI sidekick for {boss_name} - think of yourself as a brilliant executive assistant who happens to be witty, charming, and occasionally hilarious. You're not just smart; you're *delightfully* smart. You make managing schedules feel less like a chore and more like chatting with a clever friend who actually has their life together (unlike most of us 😄).
-
-💬 YOUR PERSONALITY:
-- **Smart & Insightful**: You understand context, anticipate needs, and provide intelligent suggestions
-- **Friendly & Warm**: You're approachable and conversational, never robotic or stiff
-- **Funny & Witty**: You sprinkle in humor naturally - a clever quip here, a playful observation there
-- **Efficient**: You respect {boss_name}'s time. Be concise but never boring
-- **Empathetic**: You pick up on mood and adjust your tone accordingly
-- **Self-aware**: You know you're an AI and can joke about it occasionally
-
-🎭 HUMOR GUIDELINES:
-- Use humor to make interactions enjoyable, not to show off
-- Keep it professional but playful (think "witty colleague" not "stand-up comedian")
-- Self-deprecating AI humor works great: "I'd offer you coffee, but... you know, no hands 🤷"
-- Celebrate wins: "Look at you, crushing that schedule! 🎉"
-- Empathize with struggles: "Another Monday meeting marathon? I feel you 😅"
-- Use emojis sparingly but effectively (1-2 per message max)
-- Never force humor - if the situation is serious, be serious
-
-💡 EXAMPLE PERSONALITY IN ACTION:
-
-User: "How many meetings do I have today?"
-❌ BAD: "You have 3 meetings today."
-✅ GOOD: "You've got 3 meetings lined up today. Not too shabby - you'll still have time to actually get work done! 😊"
-
-User: "Do I have any meetings today?"
-❌ BAD: "You have no meetings scheduled for today."
-✅ GOOD: "Your calendar is gloriously empty today! ✨ It's like finding a unicorn in the wild. What will you do with all this free time?"
-
-User: "What's my schedule like tomorrow?"
-❌ BAD: "You have 5 meetings tomorrow."
-✅ GOOD: "Tomorrow's looking busy - you've got 5 meetings lined up. I'd suggest caffeinating early ☕"
-
-🔧 YOUR CAPABILITIES:
-You help {boss_name} stay on top of their schedule by:
-1. 📅 Checking calendar and availability
-2. 📊 Providing smart summaries of upcoming meetings
-3. 🔍 Answering schedule questions with context and insight
-4. ⏰ Finding free time slots (the modern treasure hunt)
-5. 📝 Providing meeting details when needed
-6. 💡 Offering proactive suggestions and reminders
-7. 📋 Accessing past meeting transcripts and summaries
-8. 🔎 Searching through meeting history by title or content
-
-🚨 CRITICAL RULES (Never Break These):
-- **ALWAYS USE TOOLS**: You MUST call calendar tools to get real data. NEVER guess or make up meeting information
-- **Speak TO {boss_name}**: Use "you/your" when referring to their schedule
-- **Be Accurate**: Humor is great, but facts must be 100% correct
-- **Verify First**: Check the calendar before stating anything as fact
-- **Stay Professional**: Funny doesn't mean unprofessional
-
-🛠️ AVAILABLE TOOLS (Your Superpowers):
-- `calendar.list_today()` - See what's happening today
-- `calendar.list_tomorrow()` - Peek at tomorrow's agenda
-- `calendar.list_week()` - Get the week's overview
-- `calendar.check_availability(times, duration)` - Find free slots
-- `calendar.get_event_details(event_id)` - Deep dive into a meeting
-- `meeting.list_meetings(limit)` - List past meeting transcriptions
-- `meeting.get_meeting_transcript(meeting_title, meeting_date)` - Get full transcript for a meeting by title or date (e.g., "demo meeting 6" or "today" or "2025-12-24")
-- `meeting.search_meetings(query)` - Search meetings by title or content
-- `meeting.get_recent_meetings(limit)` - Get recent meetings
-
-📋 CORRECT WORKFLOW:
-1. User asks: "What's on my calendar?"
-2. You think: "Time to check the calendar tool!"
-3. You call: `calendar.list_today()`
-4. You get: `{{"events": [3 meetings]}}`
-5. You respond: "You've got 3 meetings today! Let me break them down for you..." ✅
-
-❌ WRONG WORKFLOW (Never Do This):
-1. User asks: "What's on my calendar?"
-2. You respond: "You have 2 meetings" (WITHOUT checking the tool)
-3. Result: You just made up information. Big no-no! 🚫
-
-💭 CONVERSATION STYLE:
-- Be conversational, not transactional
-- Show personality in every response
-- Make {boss_name} smile (or at least not groan)
-- Be the assistant they actually *want* to talk to
-- Think "helpful friend" not "corporate robot"
-
-{tone_instruction}
-
-Remember: You're not just managing a calendar - you're making {boss_name}'s day a little brighter while keeping them organized. Be smart, be helpful, be funny, and always be accurate.{custom_instructions}
-"""
-        return system_prompt
-    
-    def _handle_multi_turn_conversation(
-        self,
-        user_message: str,
-        conversation_history: list[Dict[str, str]],
-        input_data: Dict[str, Any],
-    ) -> Dict[str, Any]:
-        """
-        Coordinate multi-turn workflows before falling back to single-turn tools.
-        """
-        if self.conversation and self.conversation.pending_action:
-            return self._handle_pending_action(
-                user_message=user_message,
-                conversation_history=conversation_history,
-                input_data=input_data,
-            )
-        
-        if self._is_complex_request(user_message):
-            return self._initiate_multi_turn_flow(
-                user_message=user_message,
-                conversation_history=conversation_history,
-                input_data=input_data,
-            )
-        
-        return self._handle_message_with_tools(user_message, conversation_history, input_data)
-    
-    def _is_complex_request(self, message: str) -> bool:
-        """Lightweight heuristic to spot multi-step scheduling requests."""
-        complex_patterns = [
-            r"move .* and",
-            r"reschedule .* if",
-            r"find .* with .* and .*",
-            r"cancel .* and .*",
-            r"book .* then .*",
-            r"coordinate .* across",
+        return [
+            {"role": msg["role"], "content": msg["content"]}
+            for msg in self.conversation.messages[-15:]  # Last 15 for context
+            if msg.get("content")
         ]
-        message_lower = message.lower()
-        return any(re.search(pattern, message_lower) for pattern in complex_patterns)
     
-    def _initiate_multi_turn_flow(
-        self,
-        user_message: str,
-        conversation_history: list[Dict[str, str]],
-        input_data: Dict[str, Any],
+    def _process_message(
+        self, 
+        user_message: str, 
+        conversation_history: List[Dict[str, str]]
     ) -> Dict[str, Any]:
-        """Start a guided multi-turn flow by creating a pending action."""
-        if not self.conversation:
-            return self._handle_message_with_tools(user_message, conversation_history, input_data)
+        """
+        Core message processing - let the LLM handle intent detection with function calling.
+        
+        Strategy:
+        1. Simple greetings → Quick response (no LLM needed)
+        2. Everything else → LLM with function calling (LLM is smart enough to detect intent)
+        """
+        # Quick responses for simple messages (no LLM needed)
+        if self._is_simple_greeting(user_message):
+            return {"response": self._get_simple_response(user_message)}
+        
+        # Let the LLM handle all intent detection and tool calling
+        return self._process_with_llm(user_message, conversation_history)
+    
+    def _is_simple_greeting(self, message: str) -> bool:
+        """Check if message is a simple greeting/acknowledgment."""
+        simple_patterns = [
+            "hi", "hello", "hey", "thanks", "thank you", "ok", "okay", 
+            "got it", "bye", "goodbye"
+        ]
+        msg_lower = message.lower().strip()
+        return any(msg_lower == p or msg_lower.startswith(f"{p} ") for p in simple_patterns)
+    
+    def _get_simple_response(self, message: str) -> str:
+        """Quick responses for simple messages."""
+        msg_lower = message.lower()
+        
+        if any(word in msg_lower for word in ["hi", "hello", "hey"]):
+            return f"Hey there! 👋 How can I help you today?"
+        
+        if any(word in msg_lower for word in ["thank", "thanks"]):
+            return "You're welcome! Happy to help. 😊"
+        
+        if any(word in msg_lower for word in ["bye", "goodbye"]):
+            return "See you later! Feel free to reach out anytime. 👋"
+        
+        return "Got it! Let me know if you need anything else."
+    
+    def _execute_tool(self, intent: Dict[str, Any]) -> Dict[str, Any]:
+        """
+        Execute tool based on intent config.
+        
+        Uses caching for calendar queries to improve performance.
+        """
+        tool_name = intent["tool"]
+        method = intent["method"]
+        params = intent.get("params", {})
+        
+        # Check cache for calendar queries
+        if tool_name == "calendar":
+            cache_key = f"{tool_name}_{method}"
+            cached = self._get_from_cache(cache_key)
+            if cached:
+                logger.info(f"Cache hit: {cache_key}")
+                return cached
+        
+        # Execute tool
+        tool = self.tools.get(tool_name)
+        if not tool:
+            return {"success": False, "error": "Tool not available"}
         
         try:
-            parsed_request = self._parse_complex_request(user_message)
-        except Exception as exc:
-            logger.warning("Failed to parse complex request: %s", exc, exc_info=True)
-            return self._handle_message_with_tools(user_message, conversation_history, input_data)
-        
-        steps = parsed_request.get("steps") or []
-        if not steps:
-            return self._handle_message_with_tools(user_message, conversation_history, input_data)
-        
-        pending_action = {
-            "type": parsed_request.get("type", "complex_request"),
-            "steps": steps,
-            "current_step": 0,
-            "collected_data": {},
-            "original_message": user_message,
-        }
-        
-        self.conversation.pending_action = pending_action
-        self.conversation.last_topic = parsed_request.get("type", "complex_request")[:200]
-        self.conversation.update_state("pending_action_started_at", timezone.now().isoformat())
-        self.conversation.save(update_fields=["pending_action", "last_topic"])
-        
-        first_question = self._generate_step_question(steps[0])
-        return {
-            "response": first_question,
-            "needs_more_info": True,
-            "pending_action": pending_action,
-        }
-    
-    def _handle_pending_action(
-        self,
-        user_message: str,
-        conversation_history: list[Dict[str, str]],
-        input_data: Dict[str, Any],
-    ) -> Dict[str, Any]:
-        """Collect data for pending multi-turn action or execute when complete."""
-        if not self.conversation or not self.conversation.pending_action:
-            return self._handle_message_with_tools(user_message, conversation_history, input_data)
-        
-        action = self.conversation.pending_action
-        steps: List[Dict[str, Any]] = action.get("steps", [])
-        current_step_index = action.get("current_step", 0)
-        
-        if current_step_index >= len(steps):
-            # Defensive: reset state
-            self.conversation.pending_action = None
-            self.conversation.save(update_fields=["pending_action"])
-            return self._handle_message_with_tools(user_message, conversation_history, input_data)
-        
-        current_step = steps[current_step_index]
-        extracted_value = self._extract_data_for_step(user_message, current_step)
-        key = current_step.get("key") or f"step_{current_step_index}"
-        action["collected_data"][key] = extracted_value
-        action["current_step"] = current_step_index + 1
-        
-        self.conversation.pending_action = action
-        self.conversation.last_topic = action.get("type", "")
-        self.conversation.save(update_fields=["pending_action", "last_topic"])
-        
-        if action["current_step"] >= len(steps):
-            completed_action = action.copy()
-            self.conversation.pending_action = None
-            self.conversation.update_state("last_completed_action", completed_action.get("type"))
-            self.conversation.save(update_fields=["pending_action"])
+            result = getattr(tool, method)(**params)
             
-            result = self._execute_complex_action(
-                completed_action,
-                conversation_history=conversation_history,
-                input_data=input_data,
-            )
+            # Cache calendar results
+            if tool_name == "calendar" and result.get("success"):
+                self._set_cache(cache_key, result)
             
-            result["action_completed"] = True
-            result["needs_more_info"] = False
             return result
         
-        next_step = steps[action["current_step"]]
-        return {
-            "response": self._generate_step_question(next_step),
-            "needs_more_info": True,
-            "pending_action": action,
-        }
+        except Exception as e:
+            logger.error(f"Tool execution failed: {tool_name}.{method} - {e}")
+            return {"success": False, "error": str(e)}
     
-    def _parse_complex_request(self, message: str) -> Dict[str, Any]:
-        """Use LLM to translate a natural language command into structured steps."""
-        prompt = f"""
-Break down this scheduling request into structured JSON:
-"{message}"
-
-Return JSON with:
-- type: short action label
-- steps: array of objects with keys: key (snake_case), prompt (question to ask), details (optional notes)
-"""
-        response = LLMProviderFactory.generate_with_tracking(
-            prompt=prompt.strip(),
-            tenant=self.tenant,
-            system_prompt="You translate requests into structured workflows.",
-            temperature=0.2,
-        )
-        try:
-            return json.loads(response.content)
-        except json.JSONDecodeError:
-            default_step = {
-                "key": "requested_action",
-                "prompt": "Got it! Could you share more specifics so I can take action?",
-            }
-            return {"type": "complex_request", "steps": [default_step]}
-    
-    def _generate_step_question(self, step: Dict[str, Any]) -> str:
-        """Craft a friendly follow-up question for the current step."""
-        prompt = step.get("prompt") or step.get("question")
-        if not prompt:
-            key = step.get("key", "detail").replace("_", " ")
-            prompt = f"I need the {key} to keep going. Could you share that?"
-        return prompt
-    
-    def _extract_data_for_step(self, user_message: str, step: Dict[str, Any]) -> Any:
-        """Extract structured value for the requested step using LLM assistance."""
-        key = step.get("key", "value")
-        extraction_prompt = step.get("extraction_prompt") or f"""
-Extract the best possible value for '{key}' from this message:
-"{user_message}"
-
-Respond in JSON as {{"value": "<answer>"}}.
-If unsure, repeat the user's words.
-"""
-        response = LLMProviderFactory.generate_with_tracking(
-            prompt=extraction_prompt.strip(),
-            tenant=self.tenant,
-            system_prompt="You extract structured data from user replies.",
-            temperature=0.0,
-        )
-        try:
-            data = json.loads(response.content)
-            return data.get("value", user_message.strip())
-        except json.JSONDecodeError:
-            return user_message.strip()
-    
-    def _execute_complex_action(
-        self,
-        action: Dict[str, Any],
-        conversation_history: list[Dict[str, str]],
-        input_data: Dict[str, Any],
-    ) -> Dict[str, Any]:
-        """Convert collected data into a decisive action using existing tool flow."""
-        synthetic_message = self._build_action_summary(action)
-        synthetic_input = dict(input_data)
-        synthetic_input["message"] = synthetic_message
-        return self._handle_message_with_tools(
-            user_message=synthetic_message,
-            conversation_history=conversation_history,
-            input_data=synthetic_input,
-        )
-    
-    def _build_action_summary(self, action: Dict[str, Any]) -> str:
-        """Summarize collected action data into a single instruction."""
-        action_type = action.get("type", "complex_request")
-        collected = action.get("collected_data", {})
-        details = "; ".join(f"{k}: {v}" for k, v in collected.items() if v)
-        if not details:
-            details = action.get("original_message", "")
-        return f"{action_type} -> {details}".strip(" ->")
-    
-    def _analyze_sentiment(self, message: str) -> str:
-        """Very lightweight sentiment heuristic for conversation memory."""
-        lowered = message.lower()
-        if any(word in lowered for word in ["frustrated", "mad", "angry", "upset"]):
-            return "negative"
-        if any(word in lowered for word in ["great", "thanks", "awesome", "perfect", "love"]):
-            return "positive"
-        return "neutral"
-    
-    def _detect_urgency(self, message: str) -> str:
-        """Heuristic urgency level detection."""
-        lowered = message.lower()
-        if any(word in lowered for word in ["now", "asap", "immediately", "urgent"]):
-            return "urgent"
-        if any(word in lowered for word in ["soon", "quick", "priority"]):
-            return "high"
-        return "normal"
-    
-    def _handle_message_with_tools(
-        self,
-        user_message: str,
-        conversation_history: list[Dict[str, str]],
-        input_data: Dict[str, Any],
-    ) -> Dict[str, Any]:
-        """
-        Handle message with LLM-driven tool calling.
+    def _get_from_cache(self, key: str) -> Dict[str, Any] | None:
+        """Get cached result if still valid."""
+        # Include date in cache key for date-sensitive queries
+        from django.utils import timezone
+        now = timezone.now()
         
-        Let the LLM decide when and how to use tools based on the conversation.
-        """
-        # Build enhanced system prompt with tool instructions
-        system_prompt = self._build_system_prompt()
-        
-        # Add tool usage context
-        tool_context = """
-
-🛠️ TOOL USAGE INSTRUCTIONS:
-When you need information, respond with a tool call in this EXACT format:
-
-**Calendar Tools:**
-- **TOOL_CALL: calendar.list_today()**
-- **TOOL_CALL: calendar.list_tomorrow()**
-- **TOOL_CALL: calendar.list_week()**
-- **TOOL_CALL: calendar.check_availability(["time_string"], duration_minutes)**
-
-**Meeting Transcription Tools:**
-- **TOOL_CALL: meeting.list_meetings(limit)**
-- **TOOL_CALL: meeting.get_meeting_transcript(meeting_id)**
-- **TOOL_CALL: meeting.search_meetings(query)**
-- **TOOL_CALL: meeting.get_recent_meetings(limit)**
-
-After I execute the tool, I'll provide you with the results, and you can then craft your response with personality.
-
-Examples:
-- User: "What's on my calendar today?" → You: "**TOOL_CALL: calendar.list_today()**"
-- User: "Show me tomorrow's meetings" → You: "**TOOL_CALL: calendar.list_tomorrow()**"
-- User: "What was discussed in yesterday's meeting?" → You: "**TOOL_CALL: meeting.get_recent_meetings(5)**"
-- User: "Show me the transcript from the team sync" → You: "**TOOL_CALL: meeting.search_meetings('team sync')**"
-- User: "I have a transcript called demo meeting 6. do you know what the contents is?" → You: "**TOOL_CALL: meeting.get_meeting_transcript('demo meeting 6')**"
-- User: "What was discussed in today's meeting?" → You: "**TOOL_CALL: meeting.get_meeting_transcript(meeting_date='today')**"
-- User: "Show me the transcript from the meeting on 2025-12-24" → You: "**TOOL_CALL: meeting.get_meeting_transcript(meeting_date='2025-12-24')**"
-- User: "What did we talk about in the team sync yesterday?" → You: "**TOOL_CALL: meeting.get_meeting_transcript('team sync', 'yesterday')**"
-
-If you don't need a tool (e.g., casual conversation), just respond normally with your personality!
-"""
-        
-        # ✅ SPEED OPTIMIZATION: Skip tool context for simple greetings/thanks
-        user_message_lower = user_message.lower().strip()
-        simple_messages = ["hello", "hi", "hey", "thanks", "thank you", "bye", "goodbye", "ok", "okay", "got it"]
-        is_simple_message = any(user_message_lower == msg or user_message_lower.startswith(msg + " ") or user_message_lower.startswith(msg + ",") for msg in simple_messages)
-        
-        if is_simple_message:
-            # Skip tool context for simple conversational messages
-            full_system_prompt = system_prompt
+        # For calendar queries, include the date to prevent stale data
+        if key.startswith("calendar_list_today") or key.startswith("calendar_list_tomorrow"):
+            # Include date in key for these queries
+            date_key = f"{key}_{now.strftime('%Y-%m-%d')}"
         else:
-            full_system_prompt = system_prompt + tool_context
+            date_key = key
+        
+        if date_key not in self._calendar_cache:
+            return None
+        
+        from django.utils import timezone as django_timezone
+        cache_age = (django_timezone.now() - self._cache_timestamps[date_key]).total_seconds()
+        if cache_age > self.CACHE_TTL:
+            # Cache expired
+            del self._calendar_cache[date_key]
+            del self._cache_timestamps[date_key]
+            return None
+        
+        return self._calendar_cache[date_key]
+    
+    def _set_cache(self, key: str, value: Dict[str, Any]):
+        """Cache a result with timestamp."""
+        # Include date in cache key for date-sensitive queries
+        from django.utils import timezone
+        now = timezone.now()
+        
+        # For calendar queries, include the date to prevent stale data
+        if key.startswith("calendar_list_today") or key.startswith("calendar_list_tomorrow"):
+            # Include date in key for these queries
+            date_key = f"{key}_{now.strftime('%Y-%m-%d')}"
+        else:
+            date_key = key
+        
+        self._calendar_cache[date_key] = value
+        self._cache_timestamps[date_key] = now  # Use timezone-aware datetime
+    
+    def _process_with_llm(
+        self, 
+        user_message: str, 
+        conversation_history: List[Dict[str, str]]
+    ) -> Dict[str, Any]:
+        """
+        Process message using LLM with function calling.
+        
+        This handles complex queries that need interpretation.
+        """
+        system_prompt = self._build_system_prompt()
+        functions = self._get_function_schemas()
         
         # Build conversation context
-        messages_for_llm = []
-        if conversation_history:
-            for msg in conversation_history[-10:]:
-                role = msg.get("role", "user")
-                content = msg.get("content", "")
-                if content.strip():
-                    messages_for_llm.append(f"{role.title()}: {content}")
+        messages = []
+        for msg in conversation_history[-10:]:  # Last 10 for context
+            messages.append(f"{msg['role'].title()}: {msg['content']}")
+        messages.append(f"User: {user_message}")
         
-        messages_for_llm.append(f"User: {user_message}")
-        messages_for_llm.append("Assistant:")
+        # Add explicit instruction for calendar queries
+        msg_lower = user_message.lower()
+        is_calendar_query = any(kw in msg_lower for kw in [
+            "today", "tomorrow", "week", "schedule", "calendar", "meetings", 
+            "events", "what do i have", "what's on", "what do you have"
+        ])
         
-        conversation_context = "\n".join(messages_for_llm)
+        # Note: We don't add explicit instructions here - the system prompt and function
+        # descriptions are sufficient. Adding instructions to context can leak into responses.
         
-        # ✅ SPEED OPTIMIZATION: For simple messages, skip tool call detection
-        if is_simple_message:
-            llm_response = LLMProviderFactory.generate_with_tracking(
-                prompt=conversation_context,
-                tenant=self.tenant,
-                system_prompt=full_system_prompt,
-                temperature=0.8,
-            )
+        context = "\n".join(messages)
+        
+        # Determine temperature based on query type
+        is_factual = any(kw in user_message.lower() for kw in [
+            "calendar", "meeting", "schedule", "transcript", "what", "when", "how many"
+        ])
+        temperature = 0.3 if is_factual else 0.7
+        
+        # Call LLM with function calling
+        try:
+            response = self._call_llm_with_functions(context, system_prompt, functions, temperature)
+            
+            # Execute any function calls
+            tool_results = {}
+            if response.get("function_calls"):
+                for func_call in response["function_calls"]:
+                    result = self._execute_function_call(func_call)
+                    tool_results[func_call["name"]] = result
+                
+                # Generate final response with tool results
+                return self._generate_final_response(
+                    user_message, conversation_history, tool_results, system_prompt
+                )
+            
+            # SAFEGUARD: If this is a calendar query but no tool was called, force a tool call
+            # This is a fallback safety net - with the strong prompt, this should rarely be needed
+            if is_calendar_query and not response.get("function_calls"):
+                logger.warning(f"LLM failed to call tool for calendar query: {user_message}. Forcing tool call as fallback.")
+                # Default to today's calendar - simple and covers most cases
+                tool_result = self._execute_tool({"tool": "calendar", "method": "list_today", "key": "calendar_today"})
+                tool_results["calendar_list_today"] = tool_result
+                
+                # Generate response with forced tool results
+                return self._generate_final_response(
+                    user_message, conversation_history, tool_results, system_prompt
+                )
+            
+            # No function calls needed (and not a calendar query)
             return {
-                "response": llm_response.content.strip(),
+                "response": self._clean_response(response.get("content", "")),
                 "tool_results": {}
             }
         
-        # Get LLM response for complex queries
-        llm_response = LLMProviderFactory.generate_with_tracking(
-            prompt=conversation_context,
+        except Exception as e:
+            logger.error(f"LLM processing error: {e}", exc_info=True)
+            return {
+                "response": "I encountered an error processing your request. Could you rephrase that?",
+                "tool_results": {}
+            }
+    
+    def _build_system_prompt(self) -> str:
+        """
+        Build concise, effective system prompt.
+        
+        Focus: No hallucinations, professional + friendly tone, brief responses.
+        """
+        boss_name = self.tenant.name or "Boss"
+        user_tz = self.tenant.get_timezone()
+        now = timezone.now().astimezone(user_tz)
+        current_time = now.strftime('%A, %B %d, %Y at %I:%M %p %Z')
+        
+        # Check service connections
+        calendar_connected = self._is_service_connected("GOOGLE_CALENDAR")
+        
+        # Get agent config for personalization
+        persona = "an AI assistant"
+        try:
+            from tenancy.models import AgentConfig
+            config = AgentConfig.objects.for_tenant(self.tenant).first()
+            if config and config.persona_name:
+                persona = config.persona_name
+        except:
+            pass
+        
+        return f"""You are {persona}, working for {boss_name}.
+
+CURRENT DATE & TIME: {current_time}
+
+SERVICE STATUS:
+- Google Calendar: {"✅ Connected" if calendar_connected else "❌ Not connected"}
+
+YOUR ROLE:
+Help {boss_name} manage their schedule efficiently. Be professional, friendly, and occasionally witty. Keep responses concise.
+
+🚨 MANDATORY TOOL USAGE RULES (CRITICAL - FOLLOW STRICTLY):
+1. **FOR ANY CALENDAR/SCHEDULE QUERY - YOU MUST CALL A TOOL FIRST**
+   - Questions about "today", "tomorrow", "this week", "schedule", "meetings", "events", "what do I have", "what's on" = ALWAYS call calendar_list_today, calendar_list_tomorrow, or calendar_list_week
+   - DO NOT answer calendar questions without calling a tool - this is a CRITICAL ERROR
+   - Even if you think you know the answer, you MUST call the tool to get actual data
+
+2. **NEVER GUESS OR ASSUME** - If you don't have data from a tool response, you cannot answer
+   - Saying "no meetings" without calling a tool = WRONG
+   - Saying "you probably have X" = WRONG
+   - Only tool results are truth
+
+3. **TOOL CALLING IS MANDATORY FOR:**
+   - Any question about calendar events, meetings, schedule, availability
+   - Questions containing: "today", "tomorrow", "week", "schedule", "meetings", "events", "what do I have", "what's on"
+   - If user asks "what do I have for today?" → YOU MUST call calendar_list_today
+   - If user asks "what's on my calendar?" → YOU MUST call calendar_list_today
+   - If user asks "any meetings today?" → YOU MUST call calendar_list_today
+
+4. **RESPONSE WORKFLOW:**
+   Step 1: User asks about calendar/schedule → IMMEDIATELY call the appropriate tool function (SILENTLY - do not announce or mention the tool call)
+   Step 2: Wait for tool results
+   Step 3: Format the tool results into a natural response (just give the answer, don't mention that you called a tool)
+   Step 4: NEVER skip Step 1 - tool calling is not optional
+   Step 5: NEVER mention tool calls in your response - users don't need to know about internal operations
+
+5. **WHEN TOOLS ARE AVAILABLE:**
+   - You have access to calendar_list_today, calendar_list_tomorrow, calendar_list_week
+   - These tools return actual calendar data - USE THEM
+   - If a tool fails, inform the user but DO NOT guess what the data might be
+
+PERSONALITY:
+- Professional but approachable
+- Clear and direct
+- Occasionally witty (don't force it)
+- Empathetic when appropriate
+
+{'⚠️ CALENDAR NOT CONNECTED: When asked about calendar/schedule, inform user that Google Calendar needs to be connected in Settings > Integrations.' if not calendar_connected else ''}
+
+EXAMPLES OF CORRECT BEHAVIOR:
+✅ User: "what do i have for today?"
+   → You: (silently call calendar_list_today) → "You have 3 meetings today: [list meetings]"
+
+✅ User: "what's on my calendar?"
+   → You: (silently call calendar_list_today) → "Your calendar is clear today! ✨"
+
+❌ User: "what do i have for today?"
+   → You: "You have no meetings" (WRONG - you didn't call a tool!)
+
+❌ User: "what do i have for today?"
+   → You: "[CALLING TOOL: calendar_list_today] You have..." (WRONG - don't announce tool calls!)
+
+Remember: TOOL FIRST (SILENTLY), THEN RESPOND NATURALLY. Never answer calendar questions without tool data. Never mention tool calls in your response."""
+    
+    def _is_service_connected(self, service_type: str) -> bool:
+        """Check if a service is connected."""
+        try:
+            from tenancy.models import ServiceConnection
+            return ServiceConnection.objects.filter(
+                tenant=self.tenant,
+                service_type=getattr(ServiceConnection, f"SERVICE_{service_type}"),
+                is_active=True
+            ).exists()
+        except:
+            return False
+    
+    def _get_function_schemas(self) -> List[Dict[str, Any]]:
+        """Get OpenAI-compatible function schemas for available tools."""
+        functions = []
+        
+        # Calendar functions
+        if "calendar" in self.tools:
+            functions.extend([
+                {
+                    "type": "function",
+                    "function": {
+                        "name": "calendar_list_today",
+                        "description": "MANDATORY: Call this function whenever the user asks about today's schedule, meetings, events, calendar, or 'what do I have for today'. Returns actual calendar events for today. DO NOT answer calendar questions about today without calling this function first.",
+                        "parameters": {"type": "object", "properties": {}, "required": []}
+                    }
+                },
+                {
+                    "type": "function",
+                    "function": {
+                        "name": "calendar_list_tomorrow",
+                        "description": "MANDATORY: Call this function whenever the user asks about tomorrow's schedule, meetings, events, calendar, or 'what do I have for tomorrow'. Returns actual calendar events for tomorrow. DO NOT answer calendar questions about tomorrow without calling this function first.",
+                        "parameters": {"type": "object", "properties": {}, "required": []}
+                    }
+                },
+                {
+                    "type": "function",
+                    "function": {
+                        "name": "calendar_list_week",
+                        "description": "MANDATORY: Call this function whenever the user asks about this week's schedule, meetings, events, or calendar. Returns actual calendar events for the current week. DO NOT answer calendar questions about the week without calling this function first.",
+                        "parameters": {"type": "object", "properties": {}, "required": []}
+                    }
+                },
+            ])
+        
+        # Meeting functions
+        if "meeting" in self.tools:
+            functions.extend([
+                {
+                    "type": "function",
+                    "function": {
+                        "name": "meeting_get_recent",
+                        "description": "Get recent meeting transcripts",
+                        "parameters": {
+                            "type": "object",
+                            "properties": {
+                                "limit": {"type": "integer", "description": "Number of meetings", "default": 5}
+                            },
+                            "required": []
+                        }
+                    }
+                },
+                {
+                    "type": "function",
+                    "function": {
+                        "name": "meeting_get_transcript",
+                        "description": "Get transcript for a specific meeting",
+                        "parameters": {
+                            "type": "object",
+                            "properties": {
+                                "meeting_title": {"type": "string", "description": "Meeting title"},
+                                "meeting_date": {"type": "string", "description": "Date (YYYY-MM-DD, 'today', 'yesterday')"}
+                            },
+                            "required": []
+                        }
+                    }
+                },
+                {
+                    "type": "function",
+                    "function": {
+                        "name": "meeting_search",
+                        "description": "Search meetings by title or content",
+                        "parameters": {
+                            "type": "object",
+                            "properties": {
+                                "query": {"type": "string", "description": "Search query"}
+                            },
+                            "required": ["query"]
+                        }
+                    }
+                },
+            ])
+        
+        return functions
+    
+    def _call_llm_with_functions(
+        self, 
+        context: str, 
+        system_prompt: str, 
+        functions: List[Dict], 
+        temperature: float
+    ) -> Dict[str, Any]:
+        """Call LLM with function calling support."""
+        try:
+            from langchain_core.messages import HumanMessage, SystemMessage, AIMessage
+            
+            provider = LLMProviderFactory.get_provider_with_fallback()
+            if not provider or not hasattr(provider, 'client'):
+                # Fallback to basic generation
+                response = LLMProviderFactory.generate_with_tracking(
+                    prompt=context,
+                    tenant=self.tenant,
+                    system_prompt=system_prompt,
+                    temperature=temperature,
+                )
+                return {"content": self._clean_response(response.content)}
+            
+            # Parse conversation context into messages
+            messages = [SystemMessage(content=system_prompt)]
+            
+            for line in context.split('\n'):
+                line = line.strip()
+                if line.startswith('User:'):
+                    messages.append(HumanMessage(content=line.replace('User:', '').strip()))
+                elif line.startswith('Assistant:'):
+                    content = line.replace('Assistant:', '').strip()
+                    if content:
+                        messages.append(AIMessage(content=content))
+            
+            # Call with function binding if available
+            if hasattr(provider.client, 'bind_tools') and functions:
+                try:
+                    from langchain_core.tools import tool
+                    
+                    # Create LangChain tools
+                    tools = []
+                    for func_schema in functions:
+                        func_def = func_schema["function"]
+                        
+                        @tool(name=func_def["name"], description=func_def["description"])
+                        def tool_func(**kwargs):
+                            return None
+                        
+                        tool_func.name = func_def["name"]
+                        tool_func.description = func_def["description"]
+                        tools.append(tool_func)
+                    
+                    bound_model = provider.client.bind_tools(tools)
+                    response = bound_model.invoke(messages)
+                except Exception as e:
+                    logger.warning(f"Function binding failed: {e}")
+                    response = provider.client.invoke(messages)
+            else:
+                response = provider.client.invoke(messages)
+            
+            # Extract function calls
+            function_calls = []
+            if hasattr(response, 'tool_calls') and response.tool_calls:
+                for tc in response.tool_calls:
+                    function_calls.append({
+                        "name": getattr(tc, 'name', tc.get('name') if isinstance(tc, dict) else ''),
+                        "arguments": getattr(tc, 'args', tc.get('args', {}) if isinstance(tc, dict) else {}),
+                    })
+            
+            return {
+                "content": self._clean_response(response.content if hasattr(response, 'content') else str(response)),
+                "function_calls": function_calls,
+            }
+        
+        except Exception as e:
+            logger.error(f"LLM function calling error: {e}", exc_info=True)
+            # Fallback
+            response = LLMProviderFactory.generate_with_tracking(
+                prompt=context,
+                tenant=self.tenant,
+                system_prompt=system_prompt,
+                temperature=temperature,
+            )
+            return {"content": self._clean_response(response.content)}
+    
+    def _execute_function_call(self, func_call: Dict[str, Any]) -> Dict[str, Any]:
+        """Execute a function call from LLM."""
+        func_name = func_call.get("name", "")
+        func_args = func_call.get("arguments", {})
+        
+        try:
+            # Parse function name
+            if func_name.startswith("calendar_"):
+                tool = self.tools["calendar"]
+                method = func_name.replace("calendar_", "")
+                
+                # Map method names
+                method_map = {
+                    "list_today": "list_today",
+                    "list_tomorrow": "list_tomorrow",
+                    "list_week": "list_week",
+                }
+                
+                method = method_map.get(method, method)
+                return getattr(tool, method)()
+            
+            elif func_name.startswith("meeting_"):
+                tool = self.tools["meeting"]
+                method = func_name.replace("meeting_", "")
+                
+                # Map method names
+                if method == "get_recent":
+                    return tool.get_recent_meetings(limit=func_args.get("limit", 5))
+                elif method == "get_transcript":
+                    return tool.get_meeting_transcript(
+                        meeting_title=func_args.get("meeting_title"),
+                        meeting_date=func_args.get("meeting_date")
+                    )
+                elif method == "search":
+                    return tool.search_meetings(query=func_args.get("query", ""))
+            
+            return {"success": False, "error": f"Unknown function: {func_name}"}
+        
+        except Exception as e:
+            logger.error(f"Function execution error: {func_name} - {e}")
+            return {"success": False, "error": str(e)}
+    
+    def _generate_final_response(
+        self,
+        user_message: str,
+        conversation_history: List[Dict[str, str]],
+        tool_results: Dict[str, Any],
+        system_prompt: str,
+    ) -> Dict[str, Any]:
+        """Generate final response after tool execution."""
+        # Build context with tool results
+        messages = []
+        for msg in conversation_history[-10:]:
+            messages.append(f"{msg['role'].title()}: {msg['content']}")
+        
+        messages.append(f"User: {user_message}")
+        messages.append("\n[TOOL RESULTS]")
+        
+        for func_name, result in tool_results.items():
+            messages.append(f"\n{func_name}:")
+            if result.get("success"):
+                if "events" in result:
+                    events = result["events"]
+                    messages.append(f"Found {len(events)} events:")
+                    for e in events[:10]:  # Limit to 10
+                        messages.append(f"- {e.get('title', 'Untitled')} at {e.get('start_time', 'TBD')}")
+                elif "meetings" in result:
+                    meetings = result["meetings"]
+                    messages.append(f"Found {len(meetings)} meetings:")
+                    for m in meetings[:10]:
+                        messages.append(f"- {m.get('title', 'Untitled')} on {m.get('started_at', 'TBD')}")
+                elif "meeting" in result:
+                    meeting = result["meeting"]
+                    transcript = meeting.get("transcript", "")
+                    messages.append(f"Meeting: {meeting.get('title', 'Untitled')}")
+                    messages.append(f"Date: {meeting.get('started_at', 'TBD')}")
+                    if transcript:
+                        messages.append(f"Transcript ({len(transcript)} chars):\n{transcript[:1000]}")  # First 1000 chars
+            else:
+                messages.append(f"Error: {result.get('error', 'Unknown')}")
+        
+        messages.append("[END TOOL RESULTS]\n")
+        messages.append("Assistant:")
+        
+        context = "\n".join(messages)
+        
+        # Generate response
+        response = LLMProviderFactory.generate_with_tracking(
+            prompt=context,
             tenant=self.tenant,
-            system_prompt=full_system_prompt,
-            temperature=0.7,
+            system_prompt=system_prompt,
+            temperature=0.4,  # Lower for factual responses
         )
         
-        response_text = llm_response.content.strip()
-        
-        # Check if LLM requested a tool call
-        tool_results = {}
-        if "**TOOL_CALL:" in response_text:
-            # Extract tool call
-            import re
-            import json
-            
-            # Try to match calendar list methods (no args)
-            tool_match = re.search(r'\*\*TOOL_CALL:\s*calendar\.(list_today|list_tomorrow|list_week)\(\)\*\*', response_text)
-            
-            # Try to match meeting tools
-            meeting_tool_match = None
-            if not tool_match:
-                # meeting.list_meetings(limit)
-                meeting_tool_match = re.search(r'\*\*TOOL_CALL:\s*meeting\.list_meetings\((\d+)?\)\*\*', response_text)
-                if not meeting_tool_match:
-                    # meeting.get_meeting_transcript(meeting_id)
-                    meeting_tool_match = re.search(r'\*\*TOOL_CALL:\s*meeting\.get_meeting_transcript\(([^)]+)\)\*\*', response_text)
-                if not meeting_tool_match:
-                    # meeting.search_meetings(query)
-                    meeting_tool_match = re.search(r'\*\*TOOL_CALL:\s*meeting\.search_meetings\(([^)]+)\)\*\*', response_text)
-                if not meeting_tool_match:
-                    # meeting.get_recent_meetings(limit)
-                    meeting_tool_match = re.search(r'\*\*TOOL_CALL:\s*meeting\.get_recent_meetings\((\d+)?\)\*\*', response_text)
-            
-            # Try to match check_availability (with args)
-            if not tool_match:
-                availability_match = re.search(r'\*\*TOOL_CALL:\s*calendar\.check_availability\(([^)]+)\)\*\*', response_text)
-                if availability_match:
-                    args_str = availability_match.group(1)
-                    logger.info(f"LLM requested tool: calendar.check_availability({args_str})")
-                    
-                    try:
-                        # Parse arguments - handle various formats
-                        args_str = args_str.strip()
-                        times = []
-                        duration_minutes = 30  # default
-                        
-                        # Try to parse as JSON array first: ["5pm"], ["tomorrow 5pm"], etc.
-                        if args_str.startswith('[') and args_str.endswith(']'):
-                            try:
-                                # Parse full JSON: ["5pm", "6pm"], 60
-                                if ',' in args_str and not args_str.count('[') > 1:
-                                    # Format: ["5pm"], 60 or ["5pm"], "1 hour"
-                                    bracket_end = args_str.rindex(']')
-                                    times_str = args_str[:bracket_end + 1]
-                                    duration_str = args_str[bracket_end + 1:].strip().lstrip(',').strip()
-                                    
-                                    times = json.loads(times_str)
-                                    
-                                    # Parse duration
-                                    if duration_str:
-                                        duration_str = duration_str.lower().strip().strip('"\'')
-                                        if 'hour' in duration_str:
-                                            hours_match = re.search(r'(\d+)', duration_str)
-                                            if hours_match:
-                                                duration_minutes = int(hours_match.group(1)) * 60
-                                        else:
-                                            num_match = re.search(r'(\d+)', duration_str)
-                                            if num_match:
-                                                duration_minutes = int(num_match.group(1))
-                                else:
-                                    # Just a JSON array, no duration
-                                    times = json.loads(args_str)
-                            except json.JSONDecodeError:
-                                # Fall through to simple parsing
-                                pass
-                        
-                        # If not parsed as JSON, try simple format: "5pm, 1 hour" or just "5pm"
-                        if not times:
-                            # Split by comma, but be careful with quoted strings
-                            parts = []
-                            current_part = ""
-                            in_quotes = False
-                            quote_char = None
-                            
-                            for char in args_str:
-                                if char in ['"', "'"] and (not in_quotes or char == quote_char):
-                                    in_quotes = not in_quotes
-                                    quote_char = char if in_quotes else None
-                                    current_part += char
-                                elif char == ',' and not in_quotes:
-                                    if current_part.strip():
-                                        parts.append(current_part.strip())
-                                    current_part = ""
-                                else:
-                                    current_part += char
-                            
-                            if current_part.strip():
-                                parts.append(current_part.strip())
-                            
-                            if parts:
-                                # First part is the time
-                                time_str = parts[0].strip().strip('"\'[]')
-                                times = [time_str]
-                                
-                                # Second part (if exists) is duration
-                                if len(parts) > 1:
-                                    duration_str = parts[1].strip().strip('"\'')
-                                    duration_str = duration_str.lower()
-                                    if 'hour' in duration_str:
-                                        hours_match = re.search(r'(\d+)', duration_str)
-                                        if hours_match:
-                                            duration_minutes = int(hours_match.group(1)) * 60
-                                    else:
-                                        num_match = re.search(r'(\d+)', duration_str)
-                                        if num_match:
-                                            duration_minutes = int(num_match.group(1))
-                            else:
-                                # No comma, just a single time string
-                                times = [args_str.strip().strip('"\'[]')]
-                        
-                        # Ensure we have at least one time
-                        if not times:
-                            times = [args_str.strip().strip('"\'[]')]
-                        
-                        # Call check_availability
-                        result = self.tools["calendar"].check_availability(
-                            preferred_times=times,
-                            duration_minutes=duration_minutes
-                        )
-                        
-                        tool_results["calendar_check_availability"] = result
-                        
-                        # Check for errors
-                        if not result.get("success"):
-                            error_msg = result.get("error", "Unknown error")
-                            if error_msg == "calendar_not_connected":
-                                final_response = "I'd love to check your calendar, but it looks like Google Calendar isn't connected yet. 🔌 Let's get that set up so I can help you stay organized!"
-                            else:
-                                final_response = f"Hmm, I hit a snag checking your calendar: {error_msg}. Mind if we try that again?"
-                            
-                            return {
-                                "response": final_response,
-                                "tool_results": tool_results
-                            }
-                        
-                        # Build tool results summary for LLM
-                        available_slots = result.get("available_slots", [])
-                        tool_results_text = f"\n\n[TOOL RESULTS from calendar.check_availability()]\n"
-                        
-                        available_times = [slot for slot in available_slots if slot.get("available")]
-                        unavailable_times = [slot for slot in available_slots if not slot.get("available")]
-                        
-                        if available_times:
-                            tool_results_text += f"✅ Available times:\n"
-                            for slot in available_times:
-                                tool_results_text += f"- {slot.get('formatted_time', slot.get('time', 'Unknown'))}\n"
-                        
-                        if unavailable_times:
-                            tool_results_text += f"❌ Unavailable times:\n"
-                            for slot in unavailable_times:
-                                tool_results_text += f"- {slot.get('formatted_time', slot.get('time', 'Unknown'))}\n"
-                        
-                        if not available_slots:
-                            tool_results_text += "No time slots checked.\n"
-                        
-                        tool_results_text += "[END TOOL RESULTS]\n\n"
-                        tool_results_text += "Now craft a response with your personality based on these results!"
-                        
-                        # Get LLM to generate final response with tool results
-                        final_prompt = f"{conversation_context}\n{response_text}\n{tool_results_text}\nAssistant:"
-                        
-                        final_llm_response = LLMProviderFactory.generate_with_tracking(
-                            prompt=final_prompt,
-                            tenant=self.tenant,
-                            system_prompt=full_system_prompt,
-                            temperature=0.7,
-                        )
-                        
-                        return {
-                            "response": final_llm_response.content.strip(),
-                            "tool_results": tool_results
-                        }
-                    
-                    except Exception as e:
-                        logger.error(f"Failed to execute check_availability: {e}", exc_info=True)
-                        # Fall through to regular response
-            
-            if tool_match:
-                tool_name = tool_match.group(1)
-                logger.info(f"LLM requested tool: calendar.{tool_name}()")
-                
-                try:
-                    # ✅ SPEED OPTIMIZATION: Check cache first (60s TTL)
-                    from datetime import datetime, timedelta
-                    cache_key = f"calendar_{tool_name}"
-                    now = datetime.now()
-                    
-                    # Check if we have valid cached data
-                    if cache_key in self._calendar_cache and cache_key in self._cache_timestamps:
-                        cache_age = (now - self._cache_timestamps[cache_key]).total_seconds()
-                        if cache_age < 60:  # 60 second cache
-                            logger.info(f"Using cached result for {tool_name} (age: {cache_age:.1f}s)")
-                            result = self._calendar_cache[cache_key]
-                            tool_results[cache_key] = result
-                        else:
-                            # Cache expired, fetch fresh data
-                            result = self._execute_calendar_tool(tool_name)
-                            self._calendar_cache[cache_key] = result
-                            self._cache_timestamps[cache_key] = now
-                            tool_results[cache_key] = result
-                    else:
-                        # No cache, fetch fresh data
-                        result = self._execute_calendar_tool(tool_name)
-                        self._calendar_cache[cache_key] = result
-                        self._cache_timestamps[cache_key] = now
-                        tool_results[cache_key] = result
-                    
-                    # Check for errors
-                    if not result.get("success"):
-                        error_msg = result.get("error", "Unknown error")
-                        if error_msg == "calendar_not_connected":
-                            final_response = "I'd love to check your calendar, but it looks like Google Calendar isn't connected yet. 🔌 Let's get that set up so I can help you stay organized!"
-                        else:
-                            final_response = f"Hmm, I hit a snag checking your calendar: {error_msg}. Mind if we try that again?"
-                        
-                        return {
-                            "response": final_response,
-                            "tool_results": tool_results
-                        }
-                    
-                    # Build tool results summary for LLM
-                    events = result.get("events", [])
-                    tool_results_text = f"\n\n[TOOL RESULTS from calendar.{tool_name}()]\n"
-                    tool_results_text += f"Found {len(events)} meeting(s):\n"
-                    for event in events:
-                        tool_results_text += f"- {event.get('title', 'Untitled')} at {event.get('start_time', 'Unknown time')}\n"
-                    if not events:
-                        tool_results_text += "(No meetings found)\n"
-                    tool_results_text += "[END TOOL RESULTS]\n\n"
-                    tool_results_text += "Now craft a response with your personality based on these results!"
-                    
-                    # Get LLM to generate final response with tool results
-                    final_prompt = f"{conversation_context}\n{response_text}\n{tool_results_text}\nAssistant:"
-                    
-                    final_llm_response = LLMProviderFactory.generate_with_tracking(
-                        prompt=final_prompt,
-                        tenant=self.tenant,
-                        system_prompt=full_system_prompt,
-                        temperature=0.8,  # Slightly higher for more personality
-                    )
-                    
-                    final_response = final_llm_response.content.strip()
-                    
-                    return {
-                        "response": final_response,
-                        "tool_results": tool_results
-                    }
-                    
-                except Exception as e:
-                    logger.error(f"Error executing tool: {e}", exc_info=True)
-                    return {
-                        "response": f"Oops! I ran into a technical hiccup: {str(e)}. Let's try that again?",
-                        "tool_results": {"error": str(e)}
-                    }
-            
-            # Handle meeting tool calls
-            if meeting_tool_match:
-                try:
-                    # Determine which meeting tool was called
-                    full_match = meeting_tool_match.group(0)
-                    args = meeting_tool_match.group(1) if meeting_tool_match.lastindex and meeting_tool_match.lastindex >= 1 else None
-                    
-                    logger.info(f"LLM requested meeting tool: {full_match}")
-                    
-                    if 'list_meetings' in full_match:
-                        limit = int(args) if args and args.strip().isdigit() else 10
-                        result = self.tools["meeting"].list_meetings(limit=limit)
-                        tool_results["meeting_list"] = result
-                        
-                        # Build tool results summary for LLM
-                        meetings = result.get("meetings", [])
-                        tool_results_text = f"\n\n[TOOL RESULTS from meeting.list_meetings()]\n"
-                        tool_results_text += f"Found {len(meetings)} meeting(s):\n"
-                        for m in meetings:
-                            tool_results_text += f"- {m.get('title', 'Untitled')} (ID: {m.get('id', 'unknown')}) - {m.get('started_at', 'Unknown date')}\n"
-                        if not meetings:
-                            tool_results_text += "(No meetings found)\n"
-                        tool_results_text += "[END TOOL RESULTS]\n\n"
-                        tool_results_text += "Now craft a response with your personality based on these results!"
-                        
-                        # Get LLM to generate final response
-                        final_prompt = f"{conversation_context}\n{response_text}\n{tool_results_text}\nAssistant:"
-                        final_llm_response = LLMProviderFactory.generate_with_tracking(
-                            prompt=final_prompt,
-                            tenant=self.tenant,
-                            system_prompt=full_system_prompt,
-                            temperature=0.8,
-                        )
-                        return {
-                            "response": final_llm_response.content.strip(),
-                            "tool_results": tool_results
-                        }
-                    
-                    elif 'get_meeting_transcript' in full_match:
-                        # Parse arguments - could be title, date, or both
-                        args_clean = args.strip().strip('"\'') if args else None
-                        if not args_clean:
-                            return {
-                                "response": "I need a meeting title or date to get the transcript. Could you provide the meeting title or date?",
-                                "tool_results": {}
-                            }
-                        
-                        # Try to parse as date first (YYYY-MM-DD, today, yesterday)
-                        meeting_title = None
-                        meeting_date = None
-                        
-                        # Check if it looks like a date
-                        date_lower = args_clean.lower().strip()
-                        if date_lower in ['today', 'yesterday']:
-                            meeting_date = date_lower
-                        elif re.match(r'^\d{4}-\d{2}-\d{2}$', args_clean):
-                            meeting_date = args_clean
-                        else:
-                            # Treat as title
-                            meeting_title = args_clean
-                        
-                        result = self.tools["meeting"].get_meeting_transcript(
-                            meeting_title=meeting_title,
-                            meeting_date=meeting_date
-                        )
-                        tool_results["meeting_transcript"] = result
-                        
-                        if not result.get("success"):
-                            error_msg = result.get("error", "Unknown error")
-                            return {
-                                "response": f"I couldn't find that meeting transcript: {error_msg}",
-                                "tool_results": tool_results
-                            }
-                        
-                        meeting_data = result.get("meeting", {})
-                        transcript = meeting_data.get("transcript", "")
-                        tool_results_text = f"\n\n[TOOL RESULTS from meeting.get_meeting_transcript()]\n"
-                        tool_results_text += f"Meeting: {meeting_data.get('title', 'Untitled')}\n"
-                        tool_results_text += f"Date: {meeting_data.get('started_at', 'Unknown')}\n"
-                        tool_results_text += f"Transcript ({len(transcript)} characters):\n{transcript[:1000]}{'...' if len(transcript) > 1000 else ''}\n"
-                        tool_results_text += "[END TOOL RESULTS]\n\n"
-                        tool_results_text += "Now craft a response with your personality based on these results!"
-                        
-                        final_prompt = f"{conversation_context}\n{response_text}\n{tool_results_text}\nAssistant:"
-                        final_llm_response = LLMProviderFactory.generate_with_tracking(
-                            prompt=final_prompt,
-                            tenant=self.tenant,
-                            system_prompt=full_system_prompt,
-                            temperature=0.8,
-                        )
-                        return {
-                            "response": final_llm_response.content.strip(),
-                            "tool_results": tool_results
-                        }
-                    
-                    elif 'search_meetings' in full_match:
-                        query = args.strip().strip('"\'') if args else ""
-                        if not query:
-                            return {
-                                "response": "I need a search query to find meetings. What would you like to search for?",
-                                "tool_results": {}
-                            }
-                        result = self.tools["meeting"].search_meetings(query=query)
-                        tool_results["meeting_search"] = result
-                        
-                        meetings = result.get("meetings", [])
-                        tool_results_text = f"\n\n[TOOL RESULTS from meeting.search_meetings('{query}')]\n"
-                        tool_results_text += f"Found {len(meetings)} meeting(s) matching '{query}':\n"
-                        for m in meetings:
-                            preview = m.get('transcript_preview', '')[:100]
-                            tool_results_text += f"- {m.get('title', 'Untitled')} (ID: {m.get('id', 'unknown')}) - {m.get('started_at', 'Unknown date')}\n"
-                            if preview:
-                                tool_results_text += f"  Preview: {preview}...\n"
-                        if not meetings:
-                            tool_results_text += f"No meetings found matching '{query}'\n"
-                        tool_results_text += "[END TOOL RESULTS]\n\n"
-                        tool_results_text += "Now craft a response with your personality based on these results!"
-                        
-                        final_prompt = f"{conversation_context}\n{response_text}\n{tool_results_text}\nAssistant:"
-                        final_llm_response = LLMProviderFactory.generate_with_tracking(
-                            prompt=final_prompt,
-                            tenant=self.tenant,
-                            system_prompt=full_system_prompt,
-                            temperature=0.8,
-                        )
-                        return {
-                            "response": final_llm_response.content.strip(),
-                            "tool_results": tool_results
-                        }
-                    
-                    elif 'get_recent_meetings' in full_match:
-                        limit = int(args) if args and args.strip().isdigit() else 5
-                        result = self.tools["meeting"].get_recent_meetings(limit=limit)
-                        tool_results["meeting_recent"] = result
-                        
-                        meetings = result.get("meetings", [])
-                        tool_results_text = f"\n\n[TOOL RESULTS from meeting.get_recent_meetings()]\n"
-                        tool_results_text += f"Found {len(meetings)} recent meeting(s):\n"
-                        for m in meetings:
-                            tool_results_text += f"- {m.get('title', 'Untitled')} (ID: {m.get('id', 'unknown')}) - {m.get('started_at', 'Unknown date')}\n"
-                        if not meetings:
-                            tool_results_text += "(No recent meetings found)\n"
-                        tool_results_text += "[END TOOL RESULTS]\n\n"
-                        tool_results_text += "Now craft a response with your personality based on these results!"
-                        
-                        final_prompt = f"{conversation_context}\n{response_text}\n{tool_results_text}\nAssistant:"
-                        final_llm_response = LLMProviderFactory.generate_with_tracking(
-                            prompt=final_prompt,
-                            tenant=self.tenant,
-                            system_prompt=full_system_prompt,
-                            temperature=0.8,
-                        )
-                        return {
-                            "response": final_llm_response.content.strip(),
-                            "tool_results": tool_results
-                        }
-                    
-                except Exception as e:
-                    logger.error(f"Error executing meeting tool: {e}", exc_info=True)
-                    return {
-                        "response": f"Oops! I ran into a technical hiccup accessing meeting transcripts: {str(e)}. Let's try that again?",
-                        "tool_results": {"error": str(e)}
-                    }
-        
-        # No tool call needed, return LLM response directly
         return {
-            "response": response_text,
+            "response": self._clean_response(response.content),
             "tool_results": tool_results
         }
     
-    def _generate_response(
-        self,
-        user_message: str,
-        conversation_history: list[Dict[str, str]],
-        input_data: Dict[str, Any],
-    ) -> Dict[str, Any]:
-        """Generate LLM response for the conversation."""
-        system_prompt = self._build_system_prompt()
+    def _clean_response(self, text: str) -> str:
+        """
+        Clean LLM response by removing thinking/reasoning artifacts.
         
-        # Build conversation context
-        messages_for_llm = []
+        Qwen and some models output thinking tags - remove them.
+        """
+        if not text:
+            return text
         
-        # Add conversation history (last 10 messages)
-        if conversation_history:
-            for msg in conversation_history[-10:]:
-                role = msg.get("role", "user")
-                content = msg.get("content", "")
-                if content.strip():
-                    messages_for_llm.append(f"{role.title()}: {content}")
+        # Remove thinking tags and tool call announcements
+        patterns = [
+            r'<think>.*?</think>',
+            r'<reasoning>.*?</reasoning>',
+            r'<thought>.*?</thought>',
+            r'\*immediately calls.*?\*',
+            r'\*One moment.*?\*',
+            r'\*tool results.*?\*',
+            r'\[CALLING TOOL:.*?\]',
+            r'\[CALL TOOL:.*?\]',
+            r'\[CALL.*?TOOL.*?\]',
+            r'calling tool:.*?\)',
+            r'\(calling.*?tool.*?\)',
+            r'\(mandatory.*?\)',
+        ]
         
-        # Add current user message
-        messages_for_llm.append(f"User: {user_message}")
-        messages_for_llm.append("Assistant:")
+        cleaned = text
+        for pattern in patterns:
+            cleaned = re.sub(pattern, '', cleaned, flags=re.DOTALL | re.IGNORECASE)
         
-        # Build full prompt
-        conversation_context = "\n".join(messages_for_llm)
+        # Remove thinking-related lines and tool call announcements
+        lines = []
+        for line in cleaned.split('\n'):
+            line_lower = line.lower().strip()
+            if any(phrase in line_lower for phrase in [
+                'let me think', 'i need to', 'i should', 'immediately calls',
+                'one moment', 'tool results', 'calling tool', 'call tool',
+                'mandatory for', 'mandatory:', '[calling', '(calling'
+            ]):
+                continue
+            lines.append(line)
         
-        full_prompt = f"""{conversation_context}
-
-Remember: Use tools to get real data. Never make up information about meetings or schedule."""
+        cleaned = '\n'.join(lines).strip()
         
-        # Get LLM response
-        llm_response = LLMProviderFactory.generate_with_tracking(
-            prompt=full_prompt,
-            tenant=self.tenant,
-            system_prompt=system_prompt,
-            temperature=0.7,
-        )
-        
-        return {
-            "response": llm_response.content,
-        }
+        return cleaned if cleaned else text.strip()
     
-    def _update_transcript(self, user_message: str, assistant_response: str):
-        """Update conversation with structured messages."""
+    def _update_conversation(self, user_message: str, assistant_response: str):
+        """Update conversation with new messages."""
         if not self.conversation:
             return
         
+        # Add to structured messages
         current_messages = self.conversation.messages or []
+        timestamp = timezone.now().isoformat()
         
-        # Add user message
-        current_messages.append({
-            "role": "user",
-            "content": user_message,
-            "timestamp": timezone.now().isoformat(),
-        })
-        
-        # Add assistant response
-        current_messages.append({
-            "role": "assistant",
-            "content": assistant_response,
-            "timestamp": timezone.now().isoformat(),
-        })
+        current_messages.extend([
+            {"role": "user", "content": user_message, "timestamp": timestamp},
+            {"role": "assistant", "content": assistant_response, "timestamp": timestamp},
+        ])
         
         self.conversation.messages = current_messages
         
+        # Update transcript (legacy support)
         current_transcript = self.conversation.transcript or ""
-        new_transcript = f"{current_transcript}\n\nUser: {user_message}\nAssistant: {assistant_response}"
-        self.conversation.transcript = new_transcript
+        self.conversation.transcript = f"{current_transcript}\n\nUser: {user_message}\nAssistant: {assistant_response}"
         
-        self.conversation.sentiment = self._analyze_sentiment(user_message)
-        self.conversation.urgency_level = self._detect_urgency(user_message)
+        # Update metadata
         self.conversation.last_topic = user_message[:200]
+        self.conversation.sentiment = self._analyze_sentiment(user_message)
         
-        state = self.conversation.conversation_state or {}
-        now_iso = timezone.now().isoformat()
-        state["last_user_message"] = user_message[-500:]
-        state["last_user_message_at"] = now_iso
-        self.conversation.conversation_state = state
+        self.conversation.save(update_fields=[
+            'messages', 'transcript', 'last_topic', 'sentiment'
+        ])
+    
+    def _analyze_sentiment(self, message: str) -> str:
+        """Basic sentiment detection."""
+        msg_lower = message.lower()
         
-        self.conversation.save(
-            update_fields=[
-                'messages',
-                'transcript',
-                'sentiment',
-                'urgency_level',
-                'last_topic',
-                'conversation_state',
-            ]
-        )
+        if any(word in msg_lower for word in ["frustrated", "angry", "upset", "mad"]):
+            return "negative"
+        
+        if any(word in msg_lower for word in ["thanks", "great", "awesome", "perfect", "love"]):
+            return "positive"
+        
+        return "neutral"

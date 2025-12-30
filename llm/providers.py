@@ -50,11 +50,19 @@ class GroqProvider(BaseLLMProvider):
     def _initialize_client(self):
         """Initialize the LangChain Groq client."""
         try:
+            # For Qwen models, disable thinking mode to prevent thought process output
+            extra_params = {}
+            if 'qwen' in self.model.lower():
+                # Disable thinking mode for Qwen models via extra_body
+                # LangChain ChatGroq supports model_kwargs for extra parameters
+                extra_params['model_kwargs'] = {'enable_thinking': False}
+            
             self.client = ChatGroq(
                 groq_api_key=self.api_key,
                 model_name=self.model,
                 temperature=self.config.get('temperature', 0.7),
                 **{k: v for k, v in self.config.items() if k != 'temperature'},
+                **extra_params,
             )
         except Exception as e:
             raise ValueError(f"Failed to initialize Groq client: {e}")

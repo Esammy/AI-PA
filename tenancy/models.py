@@ -725,6 +725,7 @@ class Conversation(TenantAwareModel):
     last_topic = models.CharField(max_length=200, blank=True)
     sentiment = models.CharField(max_length=20, default="neutral")
     urgency_level = models.CharField(max_length=20, default="normal")
+    is_starred = models.BooleanField(default=False, help_text="Whether this conversation is pinned/starred")
     agent_role = models.CharField(
         max_length=32,
         choices=ROLE_CHOICES,
@@ -801,12 +802,12 @@ class CalendarEvent(TenantAwareModel):
     # AI-Generated Content
     ai_generated_agenda = models.TextField(blank=True)
     meeting_prep_notes = models.TextField(blank=True)
-    related_documents = models.JSONField(default=list, help_text="[{'name': '...', 'url': '...'}]")
+    related_documents = models.JSONField(default=list, blank=True, help_text="[{'name': '...', 'url': '...'}]")
     
     # Post-Meeting Data
     meeting_notes = models.TextField(blank=True)
-    action_items = models.JSONField(default=list, help_text="[{'task': '...', 'assignee': '...', 'due': '...', 'status': '...'}]")
-    key_decisions = models.JSONField(default=list)
+    action_items = models.JSONField(default=list, blank=True, help_text="[{'task': '...', 'assignee': '...', 'due': '...', 'status': '...'}]")
+    key_decisions = models.JSONField(default=list, blank=True)
     next_meeting_suggested = models.DateTimeField(null=True, blank=True)
     
     # Purpose field (for meeting booking)

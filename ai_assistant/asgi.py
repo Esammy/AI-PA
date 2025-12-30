@@ -19,11 +19,15 @@ os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'ai_assistant.settings')
 django_asgi_app = get_asgi_application()
 
 # Import WebSocket routing
-from meeting_transcription.routing import websocket_urlpatterns
+from meeting_transcription.routing import websocket_urlpatterns as meeting_ws_patterns
+from agents.routing import websocket_urlpatterns as boss_chat_ws_patterns
+
+# Combine all WebSocket URL patterns
+all_websocket_urlpatterns = meeting_ws_patterns + boss_chat_ws_patterns
 
 application = ProtocolTypeRouter({
     "http": django_asgi_app,
     "websocket": AuthMiddlewareStack(
-        URLRouter(websocket_urlpatterns)
+        URLRouter(all_websocket_urlpatterns)
     ),
 })

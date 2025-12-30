@@ -37,9 +37,17 @@ class CalendarTool(BaseTool):
     def _get_cache_key(self, method_name: str) -> str:
         """Generate cache key for tenant + method."""
         from django.utils import timezone
-        # Include current hour to invalidate cache hourly
-        current_hour = timezone.now().strftime("%Y-%m-%d-%H")
-        return f"{self.tenant.id}:{method_name}:{current_hour}"
+        # Include current date and hour to invalidate cache appropriately
+        # For "today" queries, we want fresh data, so include full datetime
+        now = timezone.now()
+        # For list_today, include the date to ensure we get today's events, not yesterday's
+        if method_name in ["list_today", "list_tomorrow"]:
+            # Include date and hour for these methods
+            cache_time = now.strftime("%Y-%m-%d-%H")
+        else:
+            # For other methods, hourly cache is fine
+            cache_time = now.strftime("%Y-%m-%d-%H")
+        return f"{self.tenant.id}:{method_name}:{cache_time}"
     
     def _get_cached_result(self, method_name: str):
         """Get cached result if available and not expired."""
@@ -94,17 +102,46 @@ class CalendarTool(BaseTool):
         return start_date.astimezone(pytz.UTC), end_date.astimezone(pytz.UTC)
 
     def _get_local_range_bounds(self, days_offset: int = 0, duration_days: int = 1) -> tuple[datetime, datetime]:
-        """Get UTC boundaries for a range defined in the tenant's local timezone."""
-        from django.utils import timezone
+        """
+        Get UTC boundaries for a range defined in the tenant's local timezone.
+        
+        FIXED: Ensures "today" means today in WAT (user's timezone), not server timezone.
+        
+        This ensures "today" means today in the user's timezone, not server timezone.
+        """
+        from django.utils import timezone as django_timezone
 
         user_tz = self.calendar_agent._get_user_timezone()
-        now_local = timezone.now().astimezone(user_tz)
-        start_local = (now_local + timedelta(days=days_offset)).replace(
+        
+        # Get current time in UTC, then convert to user's timezone
+        now_utc = django_timezone.now()
+        now_local = now_utc.astimezone(user_tz)
+        
+        logger.debug(f"Current UTC time: {now_utc.strftime('%Y-%m-%d %H:%M:%S %Z')}")
+        logger.debug(f"Current local time ({user_tz.zone}): {now_local.strftime('%Y-%m-%d %H:%M:%S %Z')}")
+        
+        # Calculate the target date in user's timezone
+        target_date_local = now_local + timedelta(days=days_offset)
+        
+        # Set to start of day (midnight) in user's timezone
+        start_local = target_date_local.replace(
             hour=0, minute=0, second=0, microsecond=0
         )
+        
+        # End is start + duration
         end_local = start_local + timedelta(days=duration_days)
-
-        return start_local.astimezone(pytz.UTC), end_local.astimezone(pytz.UTC)
+        
+        # Convert back to UTC for Google Calendar API
+        start_utc = start_local.astimezone(pytz.UTC)
+        end_utc = end_local.astimezone(pytz.UTC)
+        
+        logger.debug(f"Date range calculation: now_local={now_local.strftime('%Y-%m-%d %H:%M:%S %Z')}, "
+                    f"target_date={target_date_local.strftime('%Y-%m-%d')}, "
+                    f"start_local={start_local.strftime('%Y-%m-%d %H:%M:%S %Z')}, "
+                    f"start_utc={start_utc.strftime('%Y-%m-%d %H:%M:%S %Z')}, "
+                    f"end_utc={end_utc.strftime('%Y-%m-%d %H:%M:%S %Z')}")
+        
+        return start_utc, end_utc
 
     def _list_events_from_database(
         self,
@@ -112,7 +149,7 @@ class CalendarTool(BaseTool):
         end_utc: datetime,
         warning: str | None = None,
         error: str | None = None,
-    ) -> Dict[str, Any]:
+        ) -> Dict[str, Any]:
         """Fallback: list events from local CalendarEvent table."""
         from tenancy.models import CalendarEvent
         from django.utils import timezone as django_timezone
@@ -345,9 +382,22 @@ class CalendarTool(BaseTool):
             calendar_service = self.calendar_agent.oauth_service.get_calendar_service(service_connection)
             calendar_id = self.calendar_agent._resolve_calendar_id(service_connection)
             
-            # Format times for Google Calendar API (RFC3339)
+            # Format times for Google Calendar API (RFC3339 format with Z suffix for UTC)
+            # FIXED: Ensure proper UTC conversion for WAT timezone
+            if start_utc.tzinfo is None:
+                start_utc = pytz.UTC.localize(start_utc)
+            if end_utc.tzinfo is None:
+                end_utc = pytz.UTC.localize(end_utc)
+            
+            # Convert to UTC if not already (critical for WAT users)
+            start_utc = start_utc.astimezone(pytz.UTC)
+            end_utc = end_utc.astimezone(pytz.UTC)
+            
             time_min = start_utc.strftime('%Y-%m-%dT%H:%M:%SZ')
             time_max = end_utc.strftime('%Y-%m-%dT%H:%M:%SZ')
+            
+            logger.debug(f"Google Calendar API query (UTC): timeMin={time_min}, timeMax={time_max}")
+            logger.debug(f"User timezone: {self.calendar_agent._get_user_timezone().zone}")
             
             # Fetch events from Google Calendar
             events_result = calendar_service.events().list(
@@ -371,16 +421,34 @@ class CalendarTool(BaseTool):
                 
                 # Parse start and end times
                 from dateutil import parser
-                start_dt = parser.isoparse(start_info.get('dateTime', start_info.get('date')))
-                end_dt = parser.isoparse(end_info.get('dateTime', end_info.get('date')))
                 
-                # Convert to user's timezone
-                if django_timezone.is_aware(start_dt):
-                    start_local = start_dt.astimezone(user_tz)
-                    end_local = end_dt.astimezone(user_tz)
-                else:
-                    start_local = user_tz.localize(start_dt)
-                    end_local = user_tz.localize(end_dt)
+                # Google Calendar returns 'dateTime' for timed events, 'date' for all-day events
+                start_str = start_info.get('dateTime') or start_info.get('date')
+                end_str = end_info.get('dateTime') or end_info.get('date')
+                
+                if not start_str or not end_str:
+                    logger.warning(f"Event {event.get('id')} missing start/end time, skipping")
+                    continue
+                
+                # Parse the datetime strings
+                start_dt = parser.isoparse(start_str)
+                end_dt = parser.isoparse(end_str)
+                
+                # Ensure timezone-aware (Google Calendar should always return timezone-aware for dateTime)
+                # But all-day events (date only) are naive and represent midnight in the calendar's timezone
+                if django_timezone.is_naive(start_dt):
+                    # All-day event - treat as midnight in user's timezone
+                    start_dt = user_tz.localize(start_dt)
+                    end_dt = user_tz.localize(end_dt)
+                
+                # Convert to user's timezone for display
+                start_local = start_dt.astimezone(user_tz)
+                end_local = end_dt.astimezone(user_tz)
+                
+                # Log for debugging timezone conversion
+                logger.debug(f"Event '{event.get('summary', 'Untitled')}': "
+                           f"UTC: {start_dt.strftime('%Y-%m-%d %H:%M:%S %Z')} → "
+                           f"{user_tz.zone}: {start_local.strftime('%Y-%m-%d %H:%M:%S %Z')}")
                 
                 events_list.append({
                     "id": event.get('id'),
@@ -418,29 +486,160 @@ class CalendarTool(BaseTool):
         """
         List today's calendar events.
         
+        FIXED: Uses WAT timezone to determine "today"
+        
         Returns:
             Dict with success status and list of today's events
         """
         self._check_permission("list_today")
         
+        # Check cache first
+        cached = self._get_cached_result("list_today")
+        if cached:
+            logger.info("Using cached result for today's events")
+            return cached
+        
         logger.info("Listing today's events")
         
+        # Get today's date range in user's timezone (WAT), then convert to UTC
         start_utc, end_utc = self._get_local_range_bounds(days_offset=0, duration_days=1)
-        return self.list_events(start_date=start_utc, end_date=end_utc)
+        
+        # Log the date range for debugging
+        user_tz = self.calendar_agent._get_user_timezone()
+        start_local = start_utc.astimezone(user_tz)
+        end_local = end_utc.astimezone(user_tz)
+        logger.info(
+            f"Today's range in {user_tz.zone}: {start_local.strftime('%Y-%m-%d %H:%M:%S %Z')} "
+            f"to {end_local.strftime('%Y-%m-%d %H:%M:%S %Z')}"
+        )
+        logger.info(
+            f"Today's range in UTC: {start_utc.strftime('%Y-%m-%d %H:%M:%S %Z')} "
+            f"to {end_utc.strftime('%Y-%m-%d %H:%M:%S %Z')}"
+        )
+        
+        result = self.list_events(start_date=start_utc, end_date=end_utc)
+        
+        # Cache the result
+        if result.get("success"):
+            self._set_cached_result("list_today", result)
+        
+        return result
     
     def list_tomorrow(self) -> Dict[str, Any]:
         """
         List tomorrow's calendar events.
+        
+        FIXED: Uses WAT timezone to determine "tomorrow"
         
         Returns:
             Dict with success status and list of tomorrow's events
         """
         self._check_permission("list_tomorrow")
         
+        # Check cache first
+        cached = self._get_cached_result("list_tomorrow")
+        if cached:
+            logger.info("Using cached result for tomorrow's events")
+            return cached
+        
         logger.info("Listing tomorrow's events")
         
+        # Get tomorrow's date range in user's timezone (WAT)
         start_utc, end_utc = self._get_local_range_bounds(days_offset=1, duration_days=1)
-        return self.list_events(start_date=start_utc, end_date=end_utc)
+        
+        # Log for debugging
+        user_tz = self.calendar_agent._get_user_timezone()
+        start_local = start_utc.astimezone(user_tz)
+        logger.info(f"Tomorrow's date in {user_tz.zone}: {start_local.strftime('%Y-%m-%d')}")
+        
+        result = self.list_events(start_date=start_utc, end_date=end_utc)
+        
+        # Cache the result
+        if result.get("success"):
+            self._set_cached_result("list_tomorrow", result)
+        
+        return result
+    
+    def list_by_date(
+        self,
+        date_str: str,
+        max_results: int = 50,
+    ) -> Dict[str, Any]:
+        """
+        List calendar events for a specific date or day name.
+        
+        Supports:
+        - Day names: "Monday", "Tuesday", "Wednesday", etc.
+        - Specific dates: "29/12/2025", "2025-12-29", "December 29, 2025"
+        - Relative dates: "today", "tomorrow"
+        
+        Args:
+            date_str: Date string to parse (day name or date format)
+            max_results: Maximum number of events to return
+        
+        Returns:
+            Dict with success status and list of events
+        """
+        self._check_permission("list_events")
+        
+        from django.utils import timezone as django_timezone
+        
+        try:
+            # Use calendar_agent's parsing method to handle day names and dates
+            parsed_result = self.calendar_agent._parse_time_in_user_timezone(date_str)
+            
+            if isinstance(parsed_result, dict) and parsed_result.get("ambiguous"):
+                # Ambiguous date - return error asking for clarification
+                return {
+                    "success": False,
+                    "error": "ambiguous_date",
+                    "message": f"Please clarify which {parsed_result.get('day_name', 'date')} you mean.",
+                    "options": parsed_result.get("dates", []),
+                }
+            
+            if not parsed_result or not isinstance(parsed_result, datetime):
+                # Try to parse as a specific date format
+                from dateutil import parser
+                try:
+                    parsed_result = parser.parse(date_str)
+                    if django_timezone.is_naive(parsed_result):
+                        user_tz = self.calendar_agent._get_user_timezone()
+                        parsed_result = user_tz.localize(parsed_result)
+                    else:
+                        parsed_result = parsed_result.astimezone(pytz.UTC)
+                except Exception as e:
+                    logger.warning(f"Failed to parse date string '{date_str}': {e}")
+                    return {
+                        "success": False,
+                        "error": f"Could not parse date: {date_str}. Please use a day name (e.g., 'Monday') or date (e.g., '29/12/2025').",
+                    }
+            
+            # parsed_result is now a datetime in UTC (from _parse_time_in_user_timezone)
+            # We need to get the date in user's timezone to set the day boundaries correctly
+            user_tz = self.calendar_agent._get_user_timezone()
+            
+            # Convert UTC datetime to user's timezone to get the correct date
+            parsed_local = parsed_result.astimezone(user_tz)
+            
+            # Set start to beginning of that day in user's timezone
+            start_local = parsed_local.replace(hour=0, minute=0, second=0, microsecond=0)
+            end_local = start_local + timedelta(days=1)
+            
+            # Convert back to UTC for list_events
+            start_utc = start_local.astimezone(pytz.UTC)
+            end_utc = end_local.astimezone(pytz.UTC)
+            
+            logger.info(f"Listing events for date: {date_str} → {start_local.strftime('%Y-%m-%d')} ({user_tz.zone})")
+            
+            # Use existing list_events method
+            return self.list_events(start_date=start_utc, end_date=end_utc, max_results=max_results)
+            
+        except Exception as e:
+            logger.error(f"Error listing events by date '{date_str}': {e}", exc_info=True)
+            return {
+                "success": False,
+                "error": f"Failed to list events for {date_str}: {str(e)}",
+            }
     
     def list_week(self) -> Dict[str, Any]:
         """
@@ -451,10 +650,22 @@ class CalendarTool(BaseTool):
         """
         self._check_permission("list_week")
         
+        # Check cache first
+        cached = self._get_cached_result("list_week")
+        if cached:
+            logger.info("Using cached result for week's events")
+            return cached
+        
         logger.info("Listing this week's events")
         
         start_utc, end_utc = self._get_local_range_bounds(days_offset=0, duration_days=7)
-        return self.list_events(start_date=start_utc, end_date=end_utc)
+        result = self.list_events(start_date=start_utc, end_date=end_utc)
+        
+        # Cache the result
+        if result.get("success"):
+            self._set_cached_result("list_week", result)
+        
+        return result
     
     def get_event_details(self, event_id: str) -> Dict[str, Any]:
         """
