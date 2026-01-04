@@ -1,0 +1,494 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>{% if page_title %}{{ page_title }}{% else %}Dashboard{% endif %}</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        :root {
+            --primary-gradient: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            --bg-gradient: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            --text-primary: #1a1a1a;
+            --text-secondary: #6b7280;
+            --text-light: #9ca3af;
+            --border-color: #e5e7eb;
+            --success-color: #10b981;
+            --shadow-sm: 0 1px 2px 0 rgba(0, 0, 0, 0.05);
+            --shadow-md: 0 4px 6px -1px rgba(0, 0, 0, 0.1), 0 2px 4px -1px rgba(0, 0, 0, 0.06);
+            --shadow-lg: 0 10px 15px -3px rgba(0, 0, 0, 0.1), 0 4px 6px -2px rgba(0, 0, 0, 0.05);
+            --shadow-xl: 0 20px 25px -5px rgba(0, 0, 0, 0.1), 0 10px 10px -5px rgba(0, 0, 0, 0.04);
+        }
+
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Roboto', 'Oxygen', 'Ubuntu', 'Cantarell', 'Fira Sans', 'Droid Sans', 'Helvetica Neue', sans-serif;
+            background: var(--bg-gradient);
+            min-height: 100vh;
+            padding: 20px;
+            color: var(--text-primary);
+            -webkit-font-smoothing: antialiased;
+            -moz-osx-font-smoothing: grayscale;
+        }
+
+        .dashboard-container {
+            max-width: 1200px;
+            margin: 0 auto;
+        }
+
+        .dashboard-header {
+            background: white;
+            border-radius: 24px;
+            padding: 32px;
+            margin-bottom: 24px;
+            box-shadow: var(--shadow-lg);
+            animation: slideUp 0.4s ease-out;
+        }
+
+        @keyframes slideUp {
+            from {
+                opacity: 0;
+                transform: translateY(20px);
+            }
+            to {
+                opacity: 1;
+                transform: translateY(0);
+            }
+        }
+
+        .dashboard-header h1 {
+            font-size: 2rem;
+            font-weight: 700;
+            color: var(--text-primary);
+            margin-bottom: 8px;
+            letter-spacing: -0.02em;
+        }
+
+        .dashboard-header p {
+            color: var(--text-secondary);
+            font-size: 1rem;
+        }
+
+        .links-section {
+            background: white;
+            border-radius: 24px;
+            padding: 32px;
+            box-shadow: var(--shadow-lg);
+            animation: slideUp 0.5s ease-out;
+        }
+
+        .section-title {
+            font-size: 1.5rem;
+            font-weight: 600;
+            color: var(--text-primary);
+            margin-bottom: 24px;
+            display: flex;
+            align-items: center;
+            gap: 12px;
+        }
+
+        .section-title::before {
+            content: "🔗";
+            font-size: 1.5rem;
+        }
+
+        .link-card {
+            background: #f9fafb;
+            border: 2px solid var(--border-color);
+            border-radius: 16px;
+            padding: 24px;
+            margin-bottom: 20px;
+            transition: all 0.2s ease;
+        }
+
+        .link-card:hover {
+            border-color: #667eea;
+            box-shadow: var(--shadow-md);
+        }
+
+        .link-card:last-child {
+            margin-bottom: 0;
+        }
+
+        .link-label {
+            display: block;
+            font-size: 0.875rem;
+            font-weight: 600;
+            color: var(--text-secondary);
+            text-transform: uppercase;
+            letter-spacing: 0.05em;
+            margin-bottom: 12px;
+        }
+
+        .link-input-group {
+            display: flex;
+            gap: 12px;
+            align-items: center;
+        }
+
+        .link-input {
+            flex: 1;
+            padding: 12px 16px;
+            border: 2px solid var(--border-color);
+            border-radius: 12px;
+            font-size: 0.9375rem;
+            font-family: 'Monaco', 'Menlo', 'Ubuntu Mono', monospace;
+            background: white;
+            color: var(--text-primary);
+            transition: all 0.2s ease;
+        }
+
+        .link-input:focus {
+            outline: none;
+            border-color: #667eea;
+            box-shadow: 0 0 0 3px rgba(102, 126, 234, 0.1);
+        }
+
+        .btn {
+            padding: 12px 20px;
+            border: none;
+            border-radius: 12px;
+            font-size: 0.9375rem;
+            font-weight: 600;
+            cursor: pointer;
+            transition: all 0.2s ease;
+            display: inline-flex;
+            align-items: center;
+            gap: 8px;
+            text-decoration: none;
+        }
+
+        .btn-primary {
+            background: var(--primary-gradient);
+            color: white;
+            box-shadow: var(--shadow-md);
+        }
+
+        .btn-primary:hover {
+            transform: translateY(-2px);
+            box-shadow: var(--shadow-lg);
+        }
+
+        .btn-secondary {
+            background: white;
+            color: #667eea;
+            border: 2px solid #667eea;
+        }
+
+        .btn-secondary:hover {
+            background: #667eea;
+            color: white;
+        }
+
+        .btn-success {
+            background: var(--success-color);
+            color: white;
+        }
+
+        .btn-success:hover {
+            background: #059669;
+        }
+
+        .copy-feedback {
+            display: none;
+            color: var(--success-color);
+            font-size: 0.875rem;
+            font-weight: 500;
+            margin-left: 8px;
+        }
+
+        .copy-feedback.show {
+            display: inline;
+        }
+
+        .api-section {
+            margin-top: 32px;
+            padding-top: 32px;
+            border-top: 2px solid var(--border-color);
+        }
+
+        .api-section-title {
+            font-size: 1.25rem;
+            font-weight: 600;
+            color: var(--text-primary);
+            margin-bottom: 16px;
+        }
+
+        .api-endpoint {
+            background: #f9fafb;
+            border: 2px solid var(--border-color);
+            border-radius: 12px;
+            padding: 16px;
+            margin-bottom: 12px;
+            font-family: 'Monaco', 'Menlo', 'Ubuntu Mono', monospace;
+            font-size: 0.875rem;
+            color: var(--text-primary);
+            word-break: break-all;
+        }
+
+        .api-method {
+            display: inline-block;
+            padding: 4px 8px;
+            border-radius: 4px;
+            font-size: 0.75rem;
+            font-weight: 600;
+            margin-right: 8px;
+            background: #667eea;
+            color: white;
+        }
+
+        .instructions {
+            background: #f0f9ff;
+            border-left: 4px solid #3b82f6;
+            border-radius: 8px;
+            padding: 16px;
+            margin-top: 24px;
+        }
+
+        .instructions h3 {
+            font-size: 1rem;
+            font-weight: 600;
+            color: var(--text-primary);
+            margin-bottom: 8px;
+        }
+
+        .instructions p {
+            font-size: 0.875rem;
+            color: var(--text-secondary);
+            line-height: 1.6;
+        }
+
+        .instructions ul {
+            margin-top: 8px;
+            margin-left: 20px;
+            color: var(--text-secondary);
+            font-size: 0.875rem;
+        }
+
+        .instructions li {
+            margin-bottom: 4px;
+        }
+
+        @media (max-width: 768px) {
+            body {
+                padding: 12px;
+            }
+
+            .dashboard-header,
+            .links-section {
+                padding: 20px;
+            }
+
+            .link-input-group {
+                flex-direction: column;
+            }
+
+            .link-input {
+                width: 100%;
+            }
+
+            .btn {
+                width: 100%;
+                justify-content: center;
+            }
+        }
+    </style>
+</head>
+<body>
+    <div class="dashboard-container">
+        <div class="dashboard-header">
+            <h1>Welcome{% if user_name %}, {{ user_name }}{% endif %}!</h1>
+            <p>{% if error %}{{ error }}{% else %}Manage your booking links and API endpoints for {{ tenant_name }}{% endif %}</p>
+        </div>
+        
+        {% if error %}
+        <div class="links-section">
+            <div style="text-align: center; padding: 40px; color: var(--text-secondary);">
+                <p style="font-size: 1.125rem; margin-bottom: 16px;">{{ error }}</p>
+                <p style="font-size: 0.9375rem;">Please access your dashboard via your tenant subdomain (e.g., <strong>{{ tenant_slug }}.yourplatform.com/dashboard/</strong>)</p>
+            </div>
+        </div>
+        {% else %}
+
+        <div class="links-section">
+            <h2 class="section-title">Your Links</h2>
+
+            <!-- Public Booking Page -->
+            <div class="link-card">
+                <label class="link-label">Public Booking Page</label>
+                <div class="link-input-group">
+                    <input 
+                        type="text" 
+                        class="link-input" 
+                        id="bookingUrl" 
+                        value="{{ booking_url }}" 
+                        readonly 
+                    />
+                    <button class="btn btn-primary" onclick="copyToClipboard('bookingUrl', 'bookingFeedback')">
+                        <span>📋</span> Copy
+                    </button>
+                    <span class="copy-feedback" id="bookingFeedback">Copied!</span>
+                    <a href="{{ booking_url }}" target="_blank" class="btn btn-secondary">
+                        <span>👁️</span> Preview
+                    </a>
+                </div>
+                <p style="margin-top: 12px; font-size: 0.875rem; color: var(--text-secondary);">
+                    Share this link with anyone who wants to book a meeting with you.
+                </p>
+            </div>
+
+            <!-- Boss Chat Page -->
+            <div class="link-card">
+                <label class="link-label">Boss Chat Page</label>
+                <div class="link-input-group">
+                    <input 
+                        type="text" 
+                        class="link-input" 
+                        id="bossChatUrl" 
+                        value="{{ boss_chat_url }}" 
+                        readonly 
+                    />
+                    <button class="btn btn-primary" onclick="copyToClipboard('bossChatUrl', 'bossChatFeedback')">
+                        <span>📋</span> Copy
+                    </button>
+                    <span class="copy-feedback" id="bossChatFeedback">Copied!</span>
+                    <a href="{{ boss_chat_url }}" target="_blank" class="btn btn-secondary">
+                        <span>👁️</span> Open
+                    </a>
+                </div>
+                <p style="margin-top: 12px; font-size: 0.875rem; color: var(--text-secondary);">
+                    Your personal AI assistant for managing your calendar.
+                </p>
+            </div>
+
+            <!-- API Endpoints Section -->
+            <div class="api-section">
+                <h3 class="api-section-title">API Endpoints (for Developers)</h3>
+                <p style="margin-bottom: 16px; color: var(--text-secondary); font-size: 0.875rem;">
+                    Use these endpoints to integrate booking and chat functionality into your own applications.
+                </p>
+
+                <!-- Public Chat API -->
+                <div class="link-card">
+                    <label class="link-label">Public Chat API</label>
+                    <div class="api-endpoint">
+                        <span class="api-method">POST</span>
+                        <span id="publicApiEndpoint">{{ public_api_endpoint }}</span>
+                    </div>
+                    <div class="link-input-group">
+                        <input 
+                            type="text" 
+                            class="link-input" 
+                            id="publicApiUrl" 
+                            value="{{ public_api_endpoint }}" 
+                            readonly 
+                        />
+                        <button class="btn btn-primary" onclick="copyToClipboard('publicApiUrl', 'publicApiFeedback')">
+                            <span>📋</span> Copy
+                        </button>
+                        <span class="copy-feedback" id="publicApiFeedback">Copied!</span>
+                    </div>
+                    <p style="margin-top: 12px; font-size: 0.875rem; color: var(--text-secondary);">
+                        No authentication required. For public booking requests.
+                    </p>
+                </div>
+
+                <!-- Boss Chat API -->
+                <div class="link-card">
+                    <label class="link-label">Boss Chat API</label>
+                    <div class="api-endpoint">
+                        <span class="api-method">POST</span>
+                        <span id="bossApiEndpoint">{{ boss_api_endpoint }}</span>
+                    </div>
+                    <div class="link-input-group">
+                        <input 
+                            type="text" 
+                            class="link-input" 
+                            id="bossApiUrl" 
+                            value="{{ boss_api_endpoint }}" 
+                            readonly 
+                        />
+                        <button class="btn btn-primary" onclick="copyToClipboard('bossApiUrl', 'bossApiFeedback')">
+                            <span>📋</span> Copy
+                        </button>
+                        <span class="copy-feedback" id="bossApiFeedback">Copied!</span>
+                    </div>
+                    <p style="margin-top: 12px; font-size: 0.875rem; color: var(--text-secondary);">
+                        Requires JWT authentication. For calendar management.
+                    </p>
+                </div>
+            </div>
+
+            <!-- Instructions -->
+            <div class="instructions">
+                <h3>📖 How to Use</h3>
+                <p><strong>Sharing Your Booking Page:</strong></p>
+                <ul>
+                    <li>Copy your booking page URL and share it via email, social media, or embed it on your website</li>
+                    <li>Visitors can chat with your AI assistant to book meetings</li>
+                    <li>No login required for visitors</li>
+                </ul>
+                <p style="margin-top: 12px;"><strong>Using the API:</strong></p>
+                <ul>
+                    <li>Public Chat API: No authentication needed. Send POST requests with <code>{"message": "..."}</code></li>
+                    <li>Boss Chat API: Include JWT token in <code>Authorization: Bearer &lt;token&gt;</code> header</li>
+                    <li>Both APIs return JSON responses with conversation data</li>
+                </ul>
+            </div>
+        </div>
+        {% endif %}
+    </div>
+
+    <script>
+        function copyToClipboard(inputId, feedbackId) {
+            const input = document.getElementById(inputId);
+            const feedback = document.getElementById(feedbackId);
+            
+            // Select and copy
+            input.select();
+            input.setSelectionRange(0, 99999); // For mobile devices
+            
+            try {
+                document.execCommand('copy');
+                
+                // Show feedback
+                feedback.classList.add('show');
+                setTimeout(() => {
+                    feedback.classList.remove('show');
+                }, 2000);
+            } catch (err) {
+                // Fallback for modern browsers
+                navigator.clipboard.writeText(input.value).then(() => {
+                    feedback.classList.add('show');
+                    setTimeout(() => {
+                        feedback.classList.remove('show');
+                    }, 2000);
+                }).catch(() => {
+                    alert('Failed to copy. Please copy manually.');
+                });
+            }
+        }
+
+        // Add click-to-select functionality
+        document.querySelectorAll('.link-input, .api-endpoint').forEach(element => {
+            element.addEventListener('click', function() {
+                if (this.tagName === 'INPUT') {
+                    this.select();
+                } else {
+                    // For api-endpoint divs, select the text
+                    const range = document.createRange();
+                    range.selectNodeContents(this);
+                    const selection = window.getSelection();
+                    selection.removeAllRanges();
+                    selection.addRange(range);
+                }
+            });
+        });
+    </script>
+</body>
+</html>
+

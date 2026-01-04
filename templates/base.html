@@ -1,0 +1,94 @@
+{% comment %}
+Base Template
+Main base template for all pages. Includes design system and common structure.
+{% endcomment %}
+
+{% load static %}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta http-equiv="X-UA-Compatible" content="IE=edge">
+    
+    <title>{% block title %}AI-PA | Your Personal Executive Assistant{% endblock %}</title>
+    <meta name="description" content="{% block meta_description %}AI-PA provides a public booking interface for your clients and a private boss interface for you to manage your schedule via chat.{% endblock %}">
+    
+    <!-- Preconnect to external resources -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    
+    <!-- Inter Font -->
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+    
+    <!-- Design System -->
+    <link rel="stylesheet" href="{% static 'design-system/tokens.css' %}">
+    <link rel="stylesheet" href="{% static 'design-system/base.css' %}">
+    
+    <!-- Tailwind CSS CDN (for utility classes) -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        primary: '#3B82F6',
+                        'primary-dark': '#2563EB',
+                        'primary-light': '#DBEAFE',
+                        success: '#10B981',
+                        warning: '#F59E0B',
+                        error: '#EF4444',
+                    },
+                    fontFamily: {
+                        sans: ['Inter', 'sans-serif'],
+                    },
+                }
+            }
+        }
+    </script>
+    
+    <!-- Additional CSS -->
+    {% block extra_css %}{% endblock %}
+    
+    <!-- Favicon -->
+    <link rel="icon" type="image/x-icon" href="{% static 'favicon.ico' %}">
+</head>
+<body class="{% block body_class %}{% endblock %}">
+    <a href="#main-content" class="skip-link sr-only">Skip to main content</a>
+
+    {% block content %}{% endblock %}
+    
+    <!-- Toast Container -->
+    <div id="toast-container" role="status" aria-live="polite"></div>
+    
+    <!-- JavaScript -->
+    <script src="{% static 'js/app.js' %}" defer></script>
+    
+    <!-- Security: Clean tokens from URLs -->
+    <script>
+        // Remove token from URL if present (security measure)
+        (function() {
+            const urlParams = new URLSearchParams(window.location.search);
+            if (urlParams.has('token')) {
+                // Store token if not already in localStorage
+                const urlToken = urlParams.get('token');
+                const storedToken = localStorage.getItem('access_token');
+                if (urlToken && !storedToken) {
+                    localStorage.setItem('access_token', urlToken);
+                    // Also set cookie
+                    const isSecure = window.location.protocol === 'https:';
+                    const secureFlag = isSecure ? '; Secure' : '';
+                    document.cookie = `access_token=${urlToken}; path=/; max-age=86400; SameSite=Lax${secureFlag}`;
+                }
+                // Remove token from URL
+                urlParams.delete('token');
+                const cleanUrl = window.location.pathname + (urlParams.toString() ? '?' + urlParams.toString() : '') + window.location.hash;
+                window.history.replaceState({}, document.title, cleanUrl);
+            }
+        })();
+    </script>
+    
+    {% block extra_js %}{% endblock %}
+</body>
+</html>
+

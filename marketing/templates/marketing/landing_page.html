@@ -1,0 +1,348 @@
+{% extends 'public/base.html' %}
+{% load static %}
+ 
+{% block title %}AI-PA | Your Personal Executive Assistant{% endblock %}
+
+{% block meta_description %}
+AI-PA provides a public booking interface for your clients and a private boss interface for you to manage your schedule via chat.
+{% endblock %}
+
+{% block extra_css %}
+<link rel="stylesheet" href="{% static 'marketing/css/landing-page.css' %}">
+{% endblock %}
+
+{% block public_content %}
+<main>
+  <!-- Hero Section -->
+  <section class="landing-hero" id="top">
+    <div class="container hero-grid">
+      <div class="hero-copy">
+        <h1 class="hero-title">
+          The executive assistant<br>that lives in your chat.
+        </h1>
+        <p class="hero-subtitle">
+          Stop playing email tag. You get a public link for others to book meetings, and a private AI boss chat to manage your schedule.
+        </p>
+
+        <!-- Slug Claimer -->
+        <div class="slug-claimer" id="claim">
+          <label for="slug-input" class="slug-label">
+            Claim your workspace URL
+          </label>
+          <div class="slug-input-row">
+            <span class="slug-prefix">{{ platform_domain }}/</span>
+            <input
+              type="text"
+              id="slug-input"
+              class="slug-input"
+              placeholder="your-name"
+              autocomplete="off"
+              aria-describedby="slug-feedback"
+            >
+            <button id="check-slug-btn" class="btn btn-primary btn-md slug-button">
+              Check
+            </button>
+                </div>
+          <p id="slug-feedback" class="slug-feedback" role="status"></p>
+                <div id="slug-suggestions" class="slug-suggestions"></div>
+            </div>
+        </div>
+
+      <!-- Hero Visual -->
+        <div class="hero-visual">
+        <div id="hero-animation-container" class="hero-animation">
+          <!-- Public Booking Chat -->
+          <div class="chat-mockup public-side">
+            <div class="mockup-header">
+              <div class="mockup-header-content">
+                <div class="mockup-avatar public-avatar">
+                  <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor">
+                    <path d="M10 10a3 3 0 1 0 0-6 3 3 0 0 0 0 6z"/>
+                    <path d="M10 13c-2.67 0-8 1.34-8 4v1h16v-1c0-2.66-5.33-4-8-4z"/>
+                  </svg>
+                </div>
+                <div class="mockup-header-text">
+                  <div class="mockup-title">Public Booking</div>
+                  <div class="mockup-subtitle">AI Assistant</div>
+                        </div>
+                <div class="mockup-status">
+                  <span class="status-dot"></span>
+                  <span>Online</span>
+                </div>
+              </div>
+            </div>
+            <div class="chat-screen" id="chat-public"></div>
+            <div class="chat-input-area">
+              <div class="input-placeholder">Type a message...</div>
+              <button class="send-button">
+                <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor">
+                  <path d="M18 2L9 11M18 2l-7 7M18 2H2l7 7"/>
+                </svg>
+              </button>
+            </div>
+                </div>
+
+          <!-- Connection Animation -->
+                <div class="connection-pulse">
+            <div class="pulse-circle"></div>
+            <svg class="pulse-arrow" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="2.5" stroke="currentColor">
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M13.5 4.5L21 12m0 0l-7.5 7.5M21 12H3" />
+                      </svg>
+                </div>
+
+          <!-- Boss Chat -->
+          <div class="chat-mockup boss-side">
+            <div class="mockup-header dark-header">
+              <div class="mockup-header-content">
+                <div class="mockup-avatar boss-avatar">
+                  <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor">
+                    <path d="M10 2L3 7v11h14V7l-7-5z"/>
+                    <path d="M10 2v18M3 7h14"/>
+                  </svg>
+                </div>
+                <div class="mockup-header-text">
+                  <div class="mockup-title">Boss Chat</div>
+                  <div class="mockup-subtitle">Private Assistant</div>
+                        </div>
+                <div class="mockup-status">
+                  <span class="status-dot"></span>
+                  <span>Active</span>
+                </div>
+              </div>
+            </div>
+            <div class="chat-screen dark-mode" id="chat-boss"></div>
+            <div class="chat-input-area dark-input">
+              <div class="input-placeholder">Ask about your schedule...</div>
+              <button class="send-button">
+                <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor">
+                  <path d="M18 2L9 11M18 2l-7 7M18 2H2l7 7"/>
+                </svg>
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Features Section -->
+  <section class="section" id="features">
+    <div class="container">
+      <h2 class="section-title text-center">Everything you need to manage your schedule</h2>
+      <p class="section-subtitle text-center">Three powerful features in one platform</p>
+      <div class="features-grid">
+        <div class="feature-card">
+          <div class="feature-icon">
+            <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M15 19.128a9.38 9.38 0 002.625.372 9.337 9.337 0 004.121-.952 4.125 4.125 0 00-7.533-2.493M15 19.128v-.003c0-1.113-.285-2.16-.786-3.07M15 19.128v.106A12.318 12.318 0 018.624 21c-2.331 0-4.512-.645-6.374-1.766l-.001-.109a6.375 6.375 0 0111.964-3.07M12 6.375a3.375 3.375 0 11-6.75 0 3.375 3.375 0 016.75 0zm8.25 2.25a2.625 2.625 0 11-5.25 0 2.625 2.625 0 015.25 0z" />
+            </svg>
+          </div>
+          <h3 class="feature-card-title">Public Booking</h3>
+          <p class="feature-card-description">Share your unique booking link. Visitors can schedule meetings 24/7 through an AI-powered chat interface that finds the perfect time.</p>
+        </div>
+        <div class="feature-card">
+          <div class="feature-icon">
+            <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M8.625 12a.375.375 0 11-.75 0 .375.375 0 01.75 0zm0 0H8.25m4.125 0a.375.375 0 11-.75 0 .375.375 0 01.75 0zm0 0H12m4.125 0a.375.375 0 11-.75 0 .375.375 0 01.75 0zm0 0h-.375M21 12c0 4.556-4.03 8.25-9 8.25a9.764 9.764 0 01-2.555-.337A5.972 5.972 0 015.41 20.97a5.969 5.969 0 01-.474-.065 4.48 4.48 0 00.978-2.025c.09-.457-.133-.901-.467-1.226C3.93 16.178 3 14.189 3 12c0-4.556 4.03-8.25 9-8.25s9 3.694 9 8.25z" />
+            </svg>
+          </div>
+          <h3 class="feature-card-title">Boss Chat</h3>
+          <p class="feature-card-description">Your private AI assistant. Manage your calendar, prepare for meetings, and get contextual briefings—all through natural conversation.</p>
+        </div>
+        <div class="feature-card">
+          <div class="feature-icon">
+            <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M19.5 14.25v-2.625a3.375 3.375 0 00-3.375-3.375h-1.5A1.125 1.125 0 0113.5 7.125v-1.5a3.375 3.375 0 00-3.375-3.375H8.25m0 12.75h7.5m-7.5 3H12M10.5 2.25H5.625c-.621 0-1.125.504-1.125 1.125v17.25c0 .621.504 1.125 1.125 1.125h12.75c.621 0 1.125-.504 1.125-1.125V11.25a9 9 0 00-9-9z" />
+            </svg>
+          </div>
+          <h3 class="feature-card-title">Meeting Intelligence</h3>
+          <p class="feature-card-description">Record meetings, get automatic transcriptions, and AI-generated minutes. Never miss important details or action items.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Two Sides Section -->
+  <section class="section section-light">
+        <div class="container">
+      <h2 class="section-title text-center">Two sides. One brain.</h2>
+            <div class="steps-grid">
+                <div class="step-card">
+                    <div class="step-icon">1</div>
+          <h3>Claim your URL</h3>
+          <p>Secure your unique <code>johndoe.{{ platform_domain }}</code> subdomain instantly.</p>
+                </div>
+                <div class="step-card">
+                    <div class="step-icon">2</div>
+          <h3>They book (public)</h3>
+                    <p>Share your link. The AI negotiates times based on rules you set, 24/7.</p>
+                </div>
+                <div class="step-card">
+                    <div class="step-icon">3</div>
+          <h3>You boss (private)</h3>
+                    <p>Use your private chat to prepare for meetings, block time, or query your calendar.</p>
+                </div>
+            </div>
+        </div>
+    </section>
+
+  <!-- How It Works / Prepared Section -->
+  <section class="section">
+    <div class="container split-feature">
+        <div class="feature-text">
+            <h2>Be prepared before you meet.</h2>
+        <p>Your current calendar just shows you <em>when</em>. Your AI assistant tells you <em>who</em> and <em>why</em>.</p>
+            <ul class="feature-list">
+          <li><strong>Contextual briefings:</strong> “Who is Sarah?” The AI pulls context to prep you.</li>
+          <li><strong>Natural language queries:</strong> “Am I free for a long lunch on Friday?”</li>
+          <li><strong>Instant actions:</strong> “Block the next 2 hours for deep work.”</li>
+            </ul>
+        <a href="#claim" class="btn btn-secondary btn-md mt-4">Explore boss features</a>
+        </div>
+        <div class="feature-image">
+        <div class="desktop-mockup placeholder-image"></div>
+            </div>
+        </div>
+    </section>
+
+  <!-- API Section -->
+  <section class="section api-section">
+        <div class="container split-feature reverse">
+            <div class="feature-text">
+        <h2>Headless booking API for developers.</h2>
+        <p>Don’t want to use our UI? Integrate the scheduling brain directly into your product.</p>
+                <div class="code-block">
+                    <pre>POST /api/chat/boss/
+Authorization: Bearer your_token
+{
+  "message": "Clear my Tuesday afternoon."
+}</pre>
+                </div>
+        <a href="/docs/" class="btn btn-primary btn-md mt-4">View API docs</a>
+            </div>
+        </div>
+    </section>
+
+  <!-- Social Proof Section -->
+  <section class="section section-light">
+    <div class="container">
+      <!-- Usage Stats -->
+      <div class="stats-grid">
+        <div class="stat-item">
+          <div class="stat-number">10,000+</div>
+          <div class="stat-label">Meetings Scheduled</div>
+        </div>
+        <div class="stat-item">
+          <div class="stat-number">5,000+</div>
+          <div class="stat-label">Hours Saved</div>
+        </div>
+        <div class="stat-item">
+          <div class="stat-number">1,200+</div>
+          <div class="stat-label">Active Workspaces</div>
+        </div>
+      </div>
+
+      <!-- Testimonials -->
+      <div class="testimonials-section">
+        <h2 class="section-title text-center">Trusted by professionals</h2>
+        <div class="testimonials-grid">
+          <div class="testimonial-card">
+            <div class="testimonial-content">
+              <p>"AI-PA transformed how I manage my calendar. The booking link saves me hours of back-and-forth emails."</p>
+            </div>
+            <div class="testimonial-author">
+              <div class="author-avatar">SM</div>
+              <div class="author-info">
+                <div class="author-name">Sarah Martinez</div>
+                <div class="author-role">CEO, TechStart Inc.</div>
+              </div>
+            </div>
+          </div>
+          <div class="testimonial-card">
+            <div class="testimonial-content">
+              <p>"The boss chat is like having a personal assistant that never sleeps. It knows my schedule better than I do."</p>
+            </div>
+            <div class="testimonial-author">
+              <div class="author-avatar">JD</div>
+              <div class="author-info">
+                <div class="author-name">James Davis</div>
+                <div class="author-role">Founder, Design Studio</div>
+              </div>
+            </div>
+          </div>
+          <div class="testimonial-card">
+            <div class="testimonial-content">
+              <p>"Meeting minutes generation is a game-changer. I can focus on the conversation knowing everything is captured."</p>
+            </div>
+            <div class="testimonial-author">
+              <div class="author-avatar">EM</div>
+              <div class="author-info">
+                <div class="author-name">Emily Chen</div>
+                <div class="author-role">VP Product, GrowthCo</div>
+              </div>
+            </div>
+            </div>
+        </div>
+      </div>
+
+      <!-- Trust Badges -->
+      <div class="trust-badges">
+        <p class="trust-label">As seen in</p>
+        <div class="badges-grid">
+          <div class="trust-badge">TechCrunch</div>
+          <div class="trust-badge">Product Hunt</div>
+          <div class="trust-badge">Hacker News</div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- CTA Section -->
+  <section class="section section-cta">
+    <div class="container text-center">
+      <h2>Stop emailing. Start bossing.</h2>
+      <p class="cta-subtitle">Join the waitlist and secure your preferred subdomain today.</p>
+      <a href="#claim" class="btn btn-primary btn-lg">Claim your slug now</a>
+    </div>
+  </section>
+</main>
+
+{% endblock %}
+
+{% block public_extra_js %}
+    <script>
+        window.LANDING_CONFIG = {
+            slugCheckEndpoint: "{{ slug_check_url|escapejs }}",
+            signupUrl: "{{ signup_url|escapejs }}",
+            loginUrl: "{{ login_url|escapejs }}",
+            platformDomain: "{{ platform_domain|escapejs }}"
+        };
+        
+        // Sync token from localStorage to cookie if needed
+        // This ensures authentication works across tabs
+        (function() {
+            const tokenFromStorage = localStorage.getItem('access_token');
+            if (tokenFromStorage) {
+                // Check if cookie exists
+                const cookies = document.cookie.split('; ');
+                const hasCookie = cookies.some(cookie => cookie.startsWith('access_token='));
+                
+                if (!hasCookie) {
+                    // Set cookie from localStorage
+                    const isSecure = window.location.protocol === 'https:';
+                    const secureFlag = isSecure ? '; Secure' : '';
+                    document.cookie = `access_token=${tokenFromStorage}; path=/; max-age=86400; SameSite=Lax${secureFlag}`;
+                    
+                    // Reload once to trigger server-side authentication
+                    if (!sessionStorage.getItem('auth_sync_done')) {
+                        sessionStorage.setItem('auth_sync_done', 'true');
+                        setTimeout(() => {
+                            window.location.reload();
+                        }, 100);
+                    }
+                }
+            }
+        })();
+    </script>
+    <script src="{% static 'marketing/js/main.js' %}"></script>
+{% endblock %}

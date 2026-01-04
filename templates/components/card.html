@@ -1,0 +1,90 @@
+{% comment %}
+Card Component
+Usage: {% include 'components/card.html' with title="Card Title" content="Card content" %}
+Parameters:
+  - title: Card title (optional)
+  - content: Card content (optional, can also use block content)
+  - footer: Footer content (optional)
+  - class: Additional CSS classes
+  - hover: true/false - Enable hover effect (default: false)
+  - padding: sm, md, lg (default: md)
+{% endcomment %}
+
+{% load static %}
+
+<div class="card card-{{ padding|default:'md' }} {% if hover %}card-hover{% endif %} {{ class|default:'' }}">
+  {% if title %}
+    <div class="card-header">
+      <h4 class="card-title">{{ title }}</h4>
+    </div>
+  {% endif %}
+  
+  <div class="card-body">
+    {% if content %}
+      {{ content|safe }}
+    {% else %}
+      {% block card_content %}{% endblock %}
+    {% endif %}
+  </div>
+  
+  {% if footer %}
+    <div class="card-footer">
+      {{ footer|safe }}
+    </div>
+  {% endif %}
+</div>
+
+<style>
+.card {
+  background: var(--color-bg-primary);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-sm);
+  transition: all var(--transition-base);
+}
+
+.card-hover:hover {
+  box-shadow: var(--shadow-md);
+  transform: translateY(-2px);
+}
+
+.card-sm {
+  padding: var(--spacing-3);
+}
+
+.card-md {
+  padding: var(--spacing-4);
+}
+
+.card-lg {
+  padding: var(--spacing-6);
+}
+
+.card-header {
+  margin-bottom: var(--spacing-4);
+  padding-bottom: var(--spacing-3);
+  border-bottom: 1px solid var(--color-border);
+}
+
+.card-title {
+  margin: 0;
+  font-size: var(--heading-h4-size);
+  font-weight: var(--heading-h4-weight);
+  color: var(--color-text-primary);
+}
+
+.card-body {
+  color: var(--color-text-primary);
+}
+
+.card-body > *:last-child {
+  margin-bottom: 0;
+}
+
+.card-footer {
+  margin-top: var(--spacing-4);
+  padding-top: var(--spacing-3);
+  border-top: 1px solid var(--color-border);
+}
+</style>
+

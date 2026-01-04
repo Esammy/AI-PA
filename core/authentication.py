@@ -43,10 +43,42 @@ class SupabaseJWTAuthentication(authentication.BaseAuthentication):
 
         payload = self._decode_jwt(token)
         
+        # Extract user.id from JWT (Supabase user UUID)
+        user_id = payload.get('sub') or payload.get('user_id')
+        if not user_id:
+            raise exceptions.AuthenticationFailed('JWT token missing user ID')
+        
         # Extract tenant_id from user_metadata (stored during signup)
         # Supabase includes user_metadata in the JWT claims
         user_metadata = payload.get('user_metadata', {})
         tenant_id = user_metadata.get('tenant_id') or payload.get(settings.SUPABASE_CONFIG['tenant_claim'])
+        
+        # Query PostgreSQL for TenantUser by auth_user_id
+        # This links the Supabase auth user to the PostgreSQL tenant data
+        import uuid
+        from tenancy.models import TenantUser
+        
+        try:
+            auth_user_id = uuid.UUID(user_id)
+            tenant_user = TenantUser.objects.filter(
+                auth_user_id=auth_user_id
+            ).select_related('tenant').first()
+            
+            if tenant_user:
+                # Use tenant_id from TenantUser if available (more reliable)
+                if tenant_user.tenant:
+                    tenant_id = tenant_user.tenant.external_id
+                    request.tenant_user = tenant_user
+        except (ValueError, TypeError) as e:
+            # Invalid UUID format - log but continue
+            import logging
+            logger = logging.getLogger(__name__)
+            logger.warning(f"Invalid user_id in JWT: {user_id}, error: {e}")
+        except Exception as e:
+            # Log but don't fail authentication
+            import logging
+            logger = logging.getLogger(__name__)
+            logger.warning(f"Error querying TenantUser: {e}")
         
         request.tenant_id = tenant_id
 

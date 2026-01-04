@@ -2,6 +2,7 @@ import os
 from pathlib import Path
 import environ
 from datetime import timedelta
+import logging
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -11,7 +12,36 @@ env = environ.Env(
 )
 
 # Load environment variables
-environ.Env.read_env(BASE_DIR / '.env')
+# Try multiple locations for .env file
+env_file = BASE_DIR / '.env'
+if not env_file.exists():
+    # Try parent directory
+    env_file = BASE_DIR.parent / '.env'
+
+if env_file.exists():
+    try:
+        environ.Env.read_env(env_file, overwrite=True)
+    except Exception as e:
+        import logging
+        logger = logging.getLogger(__name__)
+        logger.warning(f"Error reading .env file: {e}")
+        # Try to manually load critical variables as fallback
+        try:
+            with open(env_file, 'r') as f:
+                for line in f:
+                    line = line.strip()
+                    if line and not line.startswith('#') and '=' in line:
+                        key, value = line.split('=', 1)
+                        key = key.strip()
+                        value = value.strip().strip('"').strip("'")
+                        if key.startswith('GOOGLE_OAUTH_'):
+                            os.environ[key] = value
+        except Exception as fallback_error:
+            logger.error(f"Fallback .env parsing also failed: {fallback_error}")
+else:
+    import logging
+    logger = logging.getLogger(__name__)
+    logger.warning(f".env file not found at {BASE_DIR / '.env'} or {BASE_DIR.parent / '.env'}")
 
 # Quick-start development settings - unsuitable for production
 # See https://docs.djangoproject.com/en/5.2/howto/deployment/checklist/
@@ -26,16 +56,98 @@ DEBUG = env('DJANGO_DEBUG')
 if not DEBUG:
     raise ValueError('DJANGO_DEBUG is not set in the .env file.')
 
-ALLOWED_HOSTS = env.list('DJANGO_ALLOWED_HOSTS', default=['*'])
+PLATFORM_DOMAIN = env('PLATFORM_DOMAIN', default='localhost').strip().lstrip('.')
+if not PLATFORM_DOMAIN:
+    PLATFORM_DOMAIN = 'localhost'
+
+MAIN_SITE_DOMAIN = env(
+    'MAIN_SITE_DOMAIN',
+    default=(
+        PLATFORM_DOMAIN
+        if PLATFORM_DOMAIN in {'localhost', '127.0.0.1'}
+        else f"www.{PLATFORM_DOMAIN}"
+    ),
+).strip().lstrip('.')
+
+TENANT_DEFAULT_PROTOCOL = env('TENANT_DEFAULT_PROTOCOL', default='https').strip() or 'https'
+TENANT_SUBDOMAIN_PORT = env('TENANT_SUBDOMAIN_PORT', default='').strip()
+
+RESERVED_SUBDOMAINS = env.list(
+    'RESERVED_SUBDOMAINS',
+    default=[
+        'www',
+        'api',
+        'admin',
+        'app',
+        'dashboard',
+        'login',
+        'signup',
+        'auth',
+        'static',
+        'media',
+        'cdn',
+        'mail',
+        'email',
+        'ftp',
+        'ssh',
+        'vpn',
+        'test',
+        'staging',
+        'dev',
+        'demo',
+    ],
+)
+
+SUBDOMAIN_DEV_HOSTS = env.list('SUBDOMAIN_DEV_HOSTS', default=['localhost'])
+MAIN_SITE_ADDITIONAL_HOSTS = env.list('MAIN_SITE_ADDITIONAL_HOSTS', default=[])
+
+def _default_cookie_domain(domain: str) -> str | None:
+    """Return cookie domain for subdomain sharing, or None for localhost."""
+    if domain in {'localhost', '127.0.0.1', ''}:
+        return None
+    cleaned = domain.lstrip('.')
+    return f".{cleaned}"
+
+
+_default_allowed_hosts = ['localhost', '127.0.0.1']
+for host in {PLATFORM_DOMAIN, MAIN_SITE_DOMAIN}:
+    if host and host not in {'localhost', '127.0.0.1'}:
+        _default_allowed_hosts.append(host)
+        _default_allowed_hosts.append(f".{host}")
+_default_allowed_hosts.extend(MAIN_SITE_ADDITIONAL_HOSTS)
+
+raw_allowed_hosts = env.list('DJANGO_ALLOWED_HOSTS', default=_default_allowed_hosts)
+ALLOWED_HOSTS = [
+    host.strip()
+    for host in raw_allowed_hosts
+    if host and host.strip()
+]
+# remove duplicates but preserve order
+seen_hosts = set()
+deduped_hosts: list[str] = []
+for host in ALLOWED_HOSTS:
+    if host not in seen_hosts:
+        deduped_hosts.append(host)
+        seen_hosts.add(host)
+ALLOWED_HOSTS = deduped_hosts
 
 
 # Application definition
 
 INSTALLED_APPS = [
     'rest_framework',
+    'drf_spectacular',  # API documentation
+    'channels',  # Django Channels for WebSocket support
     'core',
     'auth_accounts',
     'tenancy',
+    'llm',
+    'agents',
+    'services',
+    'tools',
+    'marketing',
+    'meeting_transcription',  # Meeting transcription app
+    'corsheaders',
 
     'django.contrib.admin',
     'django.contrib.auth',
@@ -46,22 +158,54 @@ INSTALLED_APPS = [
 ]
 
 MIDDLEWARE = [
+    'core.request_tracking.RequestIDMiddleware',  # Add request ID first
+    'corsheaders.middleware.CorsMiddleware', 
     'django.middleware.security.SecurityMiddleware',
     'django.contrib.sessions.middleware.SessionMiddleware',
     'django.middleware.common.CommonMiddleware',
     'django.middleware.csrf.CsrfViewMiddleware',
     'django.contrib.auth.middleware.AuthenticationMiddleware',
+    'tenancy.middleware.SubdomainTenantMiddleware',
+    'core.middleware.WebAuthenticationMiddleware',  # Authenticate web requests from cookies
     'tenancy.middleware.TenantMiddleware',
     'django.contrib.messages.middleware.MessageMiddleware',
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
 ]
+
+CORS_ALLOWED_ORIGINS = [
+         "http://localhost:3000",  # Next.js dev server
+         "http://127.0.0.1:3000",
+     ]
+
+# Allow all localhost subdomains for development (tenant subdomains like acme.localhost:3000)
+# In production, you should explicitly list allowed origins
+CORS_ALLOWED_ORIGIN_REGEXES = [
+    r"^http://.*\.localhost:3000$",  # Matches *.localhost:3000
+    r"^http://.*\.127\.0\.0\.1:3000$",  # Matches *.127.0.0.1:3000
+]
+
+# Allow custom headers required by the frontend
+CORS_ALLOW_HEADERS = [
+    'accept',
+    'accept-encoding',
+    'authorization',
+    'content-type',
+    'dnt',
+    'origin',
+    'user-agent',
+    'x-csrftoken',
+    'x-requested-with',
+    'x-tenant-subdomain',  # Custom header for tenant subdomain
+]
+     
+CORS_ALLOW_CREDENTIALS = True
 
 ROOT_URLCONF = 'ai_assistant.urls'
 
 TEMPLATES = [
     {
         'BACKEND': 'django.template.backends.django.DjangoTemplates',
-        'DIRS': [],
+        'DIRS': [BASE_DIR / 'templates'],  # Project-level templates directory
         'APP_DIRS': True,
         'OPTIONS': {
             'context_processors': [
@@ -78,44 +222,188 @@ WSGI_APPLICATION = 'ai_assistant.wsgi.application'
 
 # Database
 # https://docs.djangoproject.com/en/5.2/ref/settings/#databases
+# This should point to PostgreSQL (NOT Supabase database)
+# Supabase is only used for authentication
 
 DATABASES = {
-    'default': env.db_url(
-        'DATABASE_URL', 
-        default=f'sqlite:///db.sqlite3'
-    )
-    # 'default': {
-    #     'ENGINE': 'django.db.backends.sqlite3',
-    #     'NAME': BASE_DIR / 'db.sqlite3',
-    # }
+    'default': {
+        **env.db_url(
+            'DATABASE_URL', 
+            default='postgresql://postgres:postgres@localhost:5432/aipa_db'
+        ),
+        'CONN_MAX_AGE': 600,  # Connection pooling: reuse connections for 10 minutes
+        'CONN_HEALTH_CHECKS': True,  # Check connection health before reuse
+        'OPTIONS': {
+            'connect_timeout': 10,  # 10 second connection timeout
+            'options': '-c statement_timeout=30000',  # 30 second query timeout
+        },
+    }
 }
+
+# Ensure we're using PostgreSQL
+if DATABASES['default']['ENGINE'] != 'django.db.backends.postgresql':
+    import logging
+    logger = logging.getLogger(__name__)
+    logger.warning(
+        f"⚠️  Database engine is {DATABASES['default']['ENGINE']}, but PostgreSQL is required. "
+        f"Please set DATABASE_URL to a PostgreSQL connection string."
+    )
 
 REST_FRAMEWORK = {
     'DEFAULT_AUTHENTICATION_CLASSES': (
+        # Use Supabase JWT authentication
         'core.authentication.SupabaseJWTAuthentication',
     ),
     'DEFAULT_PERMISSION_CLASSES': (
-        'rest_framework.permissions.IsAuthenticated',
+        # Use AllowAny by default - views must explicitly set IsAuthenticated if needed
+        'rest_framework.permissions.AllowAny',
     ),
+    'DEFAULT_THROTTLE_RATES': {
+        'slug_check': env('SLUG_CHECK_RATE', default='30/min'),
+    },
+    'DEFAULT_SCHEMA_CLASS': 'drf_spectacular.openapi.AutoSchema',
+}
+
+# API Documentation Settings
+SPECTACULAR_SETTINGS = {
+    'TITLE': 'AI Personal Assistant API',
+    'DESCRIPTION': 'Multi-tenant AI Personal Assistant Platform for intelligent meeting scheduling and calendar management',
+    'VERSION': '1.0.0',
+    'SERVE_INCLUDE_SCHEMA': False,
+    'COMPONENT_SPLIT_REQUEST': True,
+    'SCHEMA_PATH_PREFIX': r'/api/v[0-9]',
+    'SERVERS': [
+        {'url': 'http://localhost:8000', 'description': 'Development server'},
+    ],
 }
 
 CACHES = {
     'default': {
-        'BACKEND': 'django.core.cache.backends.locmem.LocMemCache',
-        'LOCATION': 'supabase-jwks',
+        'BACKEND': 'django_redis.cache.RedisCache',
+        'LOCATION': env('REDIS_URL', default='redis://127.0.0.1:6379/1'),
+        'OPTIONS': {
+            'CLIENT_CLASS': 'django_redis.client.DefaultClient',
+            'SOCKET_CONNECT_TIMEOUT': 5,
+            'SOCKET_TIMEOUT': 5,
+            'CONNECTION_POOL_KWARGS': {
+                'max_connections': 50,
+                'retry_on_timeout': True,
+            },
+            'COMPRESSOR': 'django_redis.compressors.zlib.ZlibCompressor',
+            'IGNORE_EXCEPTIONS': True,  # Don't crash if Redis is down
+        },
+        'KEY_PREFIX': 'aipa',
+        'TIMEOUT': 300,  # 5 minutes default
     }
 }
 
+# Note: Ensure Redis is running: redis-server
+# For development without Redis, set REDIS_URL='' to fall back to LocMemCache
+if not env('REDIS_URL', default=''):
+    logger = logging.getLogger(__name__)
+    logger.warning("Redis not configured, falling back to LocMemCache")
+    CACHES['default'] = {
+        'BACKEND': 'django.core.cache.backends.locmem.LocMemCache',
+        'LOCATION': 'unique-snowflake',
+    }
+
+SESSION_COOKIE_DOMAIN = env('SESSION_COOKIE_DOMAIN', default=_default_cookie_domain(PLATFORM_DOMAIN))
+CSRF_COOKIE_DOMAIN = env('CSRF_COOKIE_DOMAIN', default=_default_cookie_domain(PLATFORM_DOMAIN))
+
+# Supabase Configuration
+# Supabase is used ONLY for authentication (login, signup, JWT tokens, password reset)
+# All business data (Tenants, Meetings, Bookings) stays in PostgreSQL via Django ORM
+
+SUPABASE_URL = env('SUPABASE_URL')
+SUPABASE_KEY = env('SUPABASE_KEY', default=env('SUPABASE_ANON_KEY', default=''))  # Support both names
+SUPABASE_SERVICE_ROLE_KEY = env('SUPABASE_SERVICE_ROLE_KEY')
+
+# Validate Supabase configuration
+if not SUPABASE_URL:
+    import logging
+    logger = logging.getLogger(__name__)
+    logger.warning(
+        "⚠️  SUPABASE_URL is not set. Supabase authentication will not work. "
+        "Please set SUPABASE_URL in your .env file."
+    )
+
+if not SUPABASE_KEY:
+    import logging
+    logger = logging.getLogger(__name__)
+    logger.warning(
+        "⚠️  SUPABASE_KEY (or SUPABASE_ANON_KEY) is not set. Supabase authentication will not work. "
+        "Please set SUPABASE_KEY in your .env file."
+    )
+
+if not SUPABASE_SERVICE_ROLE_KEY:
+    import logging
+    logger = logging.getLogger(__name__)
+    logger.warning(
+        "⚠️  SUPABASE_SERVICE_ROLE_KEY is not set. Admin operations (user updates, deletes) will not work. "
+        "Please set SUPABASE_SERVICE_ROLE_KEY in your .env file."
+    )
+
 SUPABASE_CONFIG = {
-    'url': env('SUPABASE_URL'),
-    'anon_key': env('SUPABASE_ANON_KEY'),
-    'service_role_key': env('SUPABASE_SERVICE_ROLE_KEY'),
+    'url': SUPABASE_URL,
+    'anon_key': SUPABASE_KEY,  # Use SUPABASE_KEY as anon_key
+    'service_role_key': SUPABASE_SERVICE_ROLE_KEY,
     'jwt_audience': env('SUPABASE_JWT_AUDIENCE', default='authenticated'),
-    'jwt_issuer': env('SUPABASE_JWT_ISSUER', default=f"{env('SUPABASE_URL')}/auth/v1"),
+    'jwt_issuer': env('SUPABASE_JWT_ISSUER', default=f"{SUPABASE_URL}/auth/v1" if SUPABASE_URL else None),
     'tenant_claim': env('SUPABASE_TENANT_CLAIM', default='tenant_id'),
     'jwt_secret': env('SUPABASE_JWT_SECRET', default='').strip() or None,
     'jwks_cache_timeout': timedelta(hours=12).total_seconds(),
 }
+
+# LLM Provider Configuration
+LLM_CONFIG = {
+    'primary_provider': env('LLM_PRIMARY_PROVIDER', default='groq'),
+    'fallback_providers': env.list('LLM_FALLBACK_PROVIDERS', default=['openai', 'mistral']),
+    
+    # Groq Configuration
+    'groq_api_key': env('GROQ_API_KEY', default='').strip(),
+    'groq_model': env('GROQ_MODEL', default='llama-3.1-8b-instant'),
+    'groq_config': {
+        'temperature': env.float('GROQ_TEMPERATURE', default=0.7),
+        'max_tokens': env.int('GROQ_MAX_TOKENS', default=None) or None,
+    },
+    
+    # OpenAI Configuration
+    'openai_api_key': env('OPENAI_API_KEY', default=''),
+    'openai_model': env('OPENAI_MODEL', default='gpt-4o-mini'),
+    'openai_config': {
+        'temperature': env.float('OPENAI_TEMPERATURE', default=0.7),
+        'max_tokens': env.int('OPENAI_MAX_TOKENS', default=None) or None,
+    },
+    
+    # Mistral Configuration
+    'mistral_api_key': env('MISTRAL_API_KEY', default=''),
+    'mistral_model': env('MISTRAL_MODEL', default='mistral-small-latest'),
+    'mistral_config': {
+        'temperature': env.float('MISTRAL_TEMPERATURE', default=0.7),
+        'max_tokens': env.int('MISTRAL_MAX_TOKENS', default=None) or None,
+    },
+}
+
+# AssemblyAI Configuration
+ASSEMBLYAI_API_KEY = env('ASSEMBLYAI_API_KEY', default='').strip()
+
+# Django Channels Configuration
+ASGI_APPLICATION = 'ai_assistant.asgi.application'
+
+CHANNEL_LAYERS = {
+    'default': {
+        'BACKEND': 'channels.layers.InMemoryChannelLayer',  # Use InMemory for development
+        # For production, use Redis:
+        # 'BACKEND': 'channels_redis.core.RedisChannelLayer',
+        # 'CONFIG': {
+        #     "hosts": [('127.0.0.1', 6379)],
+        # },
+    },
+}
+
+# WebSocket Token Configuration
+WS_TOKEN_SECRET = env('WS_TOKEN_SECRET', default=SECRET_KEY)
+WS_TOKEN_LIFETIME_SECONDS = env.int('WS_TOKEN_LIFETIME_SECONDS', default=120)
 
 # Password validation
 # https://docs.djangoproject.com/en/5.2/ref/settings/#auth-password-validators
@@ -153,7 +441,243 @@ USE_TZ = True
 
 STATIC_URL = 'static/'
 
+# Additional locations of static files
+STATICFILES_DIRS = [
+    BASE_DIR / 'static',  # Project-level static files (design system, etc.)
+]
+
+# Where static files are collected for production
+STATIC_ROOT = BASE_DIR / 'staticfiles'
+
+# Email backend
+if DEBUG:
+    EMAIL_BACKEND = 'django.core.mail.backends.console.EmailBackend'
+
+# OAuth state settings
+OAUTH_STATE_MAX_AGE_SECONDS = env.int('OAUTH_STATE_MAX_AGE_SECONDS', default=600)
+
 # Default primary key field type
 # https://docs.djangoproject.com/en/5.2/ref/settings/#default-auto-field
 
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
+
+# Google OAuth2 Configuration
+# Try to get from environment, with fallback to os.environ (for manual parsing fallback)
+GOOGLE_OAUTH_CLIENT_ID = (env('GOOGLE_OAUTH_CLIENT_ID', default=os.environ.get('GOOGLE_OAUTH_CLIENT_ID', '')) or '').strip()
+GOOGLE_OAUTH_CLIENT_SECRET = (env('GOOGLE_OAUTH_CLIENT_SECRET', default=os.environ.get('GOOGLE_OAUTH_CLIENT_SECRET', '')) or '').strip()
+GOOGLE_OAUTH_REDIRECT_URI = (env('GOOGLE_OAUTH_REDIRECT_URI', default=os.environ.get('GOOGLE_OAUTH_REDIRECT_URI', 'http://localhost:8000/api/v1/services/calendar/google/callback/')) or 'http://localhost:8000/api/v1/services/calendar/google/callback/').strip()
+
+# OAuth Redirect URL Whitelist (for security)
+# URLs in this list are allowed as redirect_url in OAuth state parameter
+# Empty list means all URLs are allowed (development only - not recommended for production)
+OAUTH_REDIRECT_URL_WHITELIST = env.list('OAUTH_REDIRECT_URL_WHITELIST', default=[
+    'http://localhost:3000',  # Development frontend
+    'http://localhost:8000',  # Development backend
+    # Add production URLs here
+])
+
+# Encrypted Model Fields Configuration
+# django-encrypted-model-fields uses FIELD_ENCRYPTION_KEY setting
+# Must be a Fernet key (32 url-safe base64-encoded bytes as a string)
+# Generate a key: python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+FIELD_ENCRYPTION_KEY = env('FIELD_ENCRYPTION_KEY', default='').strip()
+
+if not FIELD_ENCRYPTION_KEY:
+    if DEBUG:
+        # Development mode: Generate a random key per session (forces proper configuration)
+        # This ensures developers MUST set a proper key in .env for data to persist
+        import base64
+        import secrets
+        random_key = secrets.token_bytes(32)
+        FIELD_ENCRYPTION_KEY = base64.urlsafe_b64encode(random_key).decode('utf-8')
+        
+        logger = logging.getLogger(__name__)
+        logger.critical(
+            "\n" + "="*80 + "\n"
+            "⚠️  CRITICAL: Using RANDOM encryption key for development!\n"
+            "⚠️  Encrypted data will NOT persist across server restarts!\n"
+            "⚠️  To fix: Add FIELD_ENCRYPTION_KEY to your .env file\n"
+            "\n"
+            "Generate a secure key:\n"
+            "  python -c \"from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())\"\n"
+            "\n"
+            "Then add to .env:\n"
+            f"  FIELD_ENCRYPTION_KEY={FIELD_ENCRYPTION_KEY}\n"
+            "="*80 + "\n"
+        )
+    else:
+        # Production mode: MUST have encryption key set
+        raise ValueError(
+            "FIELD_ENCRYPTION_KEY is required in production! "
+            "This key encrypts sensitive OAuth tokens and must be set in your .env file. "
+            "Generate a secure key with: "
+            "python -c \"from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())\" "
+            "Then add it to your .env file as: FIELD_ENCRYPTION_KEY=<your_generated_key>"
+        )
+else:
+    # Validate the provided key format
+    try:
+        from cryptography.fernet import Fernet
+        # Try to create a Fernet instance with the key to validate it
+        Fernet(FIELD_ENCRYPTION_KEY.encode('utf-8'))
+        logger = logging.getLogger(__name__)
+        logger.info("✓ FIELD_ENCRYPTION_KEY validated successfully")
+    except (ValueError, ImportError) as e:
+        raise ValueError(
+            f"FIELD_ENCRYPTION_KEY is invalid: {e}. "
+            "The key must be a valid Fernet key (32 url-safe base64-encoded bytes). "
+            "Generate a valid key with: "
+            "python -c \"from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())\""
+        )
+
+# Default timezone for new tenants (if not specified)
+# Must be a valid IANA timezone identifier
+DEFAULT_TIMEZONE = env('DEFAULT_TIMEZONE', default='UTC').strip()
+
+# Validate default timezone
+try:
+    import pytz
+    pytz.timezone(DEFAULT_TIMEZONE)
+except (pytz.UnknownTimeZoneError, ImportError) as e:
+    import logging
+    logger = logging.getLogger(__name__)
+    logger.warning(f"Invalid DEFAULT_TIMEZONE '{DEFAULT_TIMEZONE}', using UTC. Error: {e}")
+    DEFAULT_TIMEZONE = 'UTC'
+
+# Structured Logging Configuration
+# Check if python-json-logger is available
+try:
+    import pythonjsonlogger
+    _json_logging_available = True
+except ImportError:
+    _json_logging_available = False
+
+# Create logs directory if it doesn't exist
+(BASE_DIR / 'logs').mkdir(exist_ok=True)
+
+# Build formatters based on available packages
+_formatters = {
+    'verbose': {
+        'format': '[{request_id}] {levelname} {asctime} {name} {message}',
+        'style': '{',
+    },
+    'simple': {
+        'format': '[{request_id}] {levelname} {message}',
+        'style': '{',
+    },
+}
+
+# Add JSON formatter only if available
+if _json_logging_available:
+    _formatters['json'] = {
+        '()': 'pythonjsonlogger.jsonlogger.JsonFormatter',
+        'format': '%(asctime)s %(name)s %(levelname)s %(message)s %(pathname)s %(lineno)d',
+    }
+
+# Determine which formatter to use for files
+_file_formatter = 'json' if _json_logging_available else 'verbose'
+_console_formatter = 'verbose'  # Always use verbose for console (easier to read)
+
+LOGGING = {
+    'version': 1,
+    'disable_existing_loggers': False,
+    'formatters': _formatters,
+    'filters': {
+        'require_debug_true': {
+            '()': 'django.utils.log.RequireDebugTrue',
+        },
+        'require_debug_false': {
+            '()': 'django.utils.log.RequireDebugFalse',
+        },
+        'request_id': {
+            '()': 'core.request_tracking.RequestIDLogFilter',
+        },
+    },
+    'handlers': {
+        'console': {
+            'level': 'INFO',
+            'class': 'logging.StreamHandler',
+            'formatter': _console_formatter,
+            'filters': ['request_id'],
+        },
+        'console_debug': {
+            'level': 'DEBUG',
+            'filters': ['require_debug_true', 'request_id'],
+            'class': 'logging.StreamHandler',
+            'formatter': 'verbose',
+        },
+        'file': {
+            'level': 'INFO',
+            'class': 'logging.handlers.RotatingFileHandler',
+            'filename': BASE_DIR / 'logs' / 'app.log',
+            'maxBytes': 1024 * 1024 * 10,  # 10 MB
+            'backupCount': 5,
+            'formatter': _file_formatter,
+        },
+        'error_file': {
+            'level': 'ERROR',
+            'class': 'logging.handlers.RotatingFileHandler',
+            'filename': BASE_DIR / 'logs' / 'error.log',
+            'maxBytes': 1024 * 1024 * 10,  # 10 MB
+            'backupCount': 5,
+            'formatter': _file_formatter,
+        },
+    },
+    'loggers': {
+        'django': {
+            'handlers': ['console', 'file'],
+            'level': 'INFO',
+            'propagate': False,
+        },
+        'django.request': {
+            'handlers': ['console', 'error_file'],
+            'level': 'ERROR',
+            'propagate': False,
+        },
+        'django.db.backends': {
+            'handlers': ['console_debug'],
+            'level': 'DEBUG' if DEBUG else 'INFO',
+            'propagate': False,
+        },
+        'agents': {
+            'handlers': ['console', 'file'],
+            'level': 'DEBUG' if DEBUG else 'INFO',
+            'propagate': False,
+        },
+        'tenancy': {
+            'handlers': ['console', 'file'],
+            'level': 'DEBUG' if DEBUG else 'INFO',
+            'propagate': False,
+        },
+        'auth_accounts': {
+            'handlers': ['console', 'file', 'error_file'],
+            'level': 'INFO',
+            'propagate': False,
+        },
+        'services': {
+            'handlers': ['console', 'file'],
+            'level': 'INFO',
+            'propagate': False,
+        },
+        'core': {
+            'handlers': ['console', 'file'],
+            'level': 'INFO',
+            'propagate': False,
+        },
+    },
+    'root': {
+        'handlers': ['console', 'file'],
+        'level': 'INFO',
+    },
+}
+
+# Log if JSON logging is not available
+if not _json_logging_available:
+    import sys
+    print("⚠️  python-json-logger not installed. Using verbose logging instead.", file=sys.stderr)
+    print("   Install with: pip install python-json-logger", file=sys.stderr)
+
+# Log OAuth config status (only in debug mode)
+if DEBUG:
+    logger = logging.getLogger(__name__)
+    logger.debug(f"Google OAuth Config - Client ID: {'SET' if GOOGLE_OAUTH_CLIENT_ID else 'NOT SET'}, Secret: {'SET' if GOOGLE_OAUTH_CLIENT_SECRET else 'NOT SET'}, Redirect: {GOOGLE_OAUTH_REDIRECT_URI}")

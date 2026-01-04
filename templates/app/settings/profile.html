@@ -1,0 +1,415 @@
+{% extends 'app/settings/base.html' %}
+{% load static %}
+
+{% block breadcrumbs %}
+<nav class="breadcrumbs" aria-label="Breadcrumb">
+    <a href="{% url 'app:dashboard' %}">Dashboard</a>
+    <span aria-hidden="true">/</span>
+    <a href="{% url 'app:settings-base' %}">Settings</a>
+    <span aria-hidden="true">/</span>
+    <span>Profile</span>
+</nav>
+{% endblock %}
+
+{% block settings_content %}
+<div class="settings-container">
+    <div class="settings-header">
+        <h1 class="page-title">Profile Settings</h1>
+        <p class="page-subtitle">Manage your personal information and account preferences</p>
+    </div>
+    
+    <div class="settings-content">
+        <form id="profileForm" class="settings-form" novalidate>
+            <div id="formErrors" class="form-errors" role="alert" aria-live="polite"></div>
+            
+            <div class="form-section">
+                <h2 class="form-section-title">Personal Information</h2>
+                
+                <div class="form-group">
+                    <label class="form-label" for="fullName">Full Name</label>
+                    <input
+                        type="text"
+                        id="fullName"
+                        name="full_name"
+                        class="form-input"
+                        value="{{ user_name|default:'' }}"
+                        placeholder="Enter your full name"
+                        required
+                        autocomplete="name"
+                    />
+                    <span class="form-error" id="fullNameError"></span>
+                </div>
+                
+                <div class="form-group">
+                    <label class="form-label" for="email">Email</label>
+                    <div class="form-input-wrapper">
+                        <input
+                            type="email"
+                            id="email"
+                            name="email"
+                            class="form-input"
+                            value="{{ user_email|default:'' }}"
+                            placeholder="you@example.com"
+                            disabled
+                            autocomplete="email"
+                        />
+                        <span class="form-input-hint">Email changes require verification. Contact support to update.</span>
+                    </div>
+                </div>
+                
+                <div class="form-group">
+                    <label class="form-label" for="companyName">Company Name</label>
+                    <input
+                        type="text"
+                        id="companyName"
+                        name="company_name"
+                        class="form-input"
+                        value="{{ tenant.name|default:'' }}"
+                        placeholder="Enter company name"
+                        required
+                    />
+                    <span class="form-error" id="companyNameError"></span>
+                </div>
+            </div>
+            
+            <div class="form-section">
+                <h2 class="form-section-title">Preferences</h2>
+                
+                <div class="form-group">
+                    <label class="form-label" for="timezone">Timezone</label>
+                    <select
+                        id="timezone"
+                        name="timezone"
+                        class="form-select"
+                        required
+                    >
+                        <option value="">Select timezone...</option>
+                        {% for tz in timezones %}
+                        <option value="{{ tz.0 }}" {% if tenant.timezone == tz.0 %}selected{% endif %}>{{ tz.1 }}</option>
+                        {% endfor %}
+                    </select>
+                    <span class="form-hint">Select your local timezone for accurate scheduling</span>
+                    <span class="form-error" id="timezoneError"></span>
+                </div>
+                
+                <div class="form-group">
+                    <label class="form-label" for="subdomain">Subdomain</label>
+                    <div class="form-input-wrapper">
+                        <div class="subdomain-display">
+                            <span class="subdomain-prefix">https://</span>
+                            <input
+                                type="text"
+                                id="subdomain"
+                                name="subdomain"
+                                class="form-input subdomain-input"
+                                value="{{ tenant.slug|default:'' }}"
+                                disabled
+                            />
+                            <span class="subdomain-suffix">.{{ platform_domain }}</span>
+                        </div>
+                        <span class="form-input-hint">Your booking page URL. Subdomain changes require approval.</span>
+                    </div>
+                </div>
+            </div>
+            
+            <div class="form-actions">
+                <button type="button" class="btn btn-secondary" id="cancelBtn">Cancel</button>
+                <button type="submit" class="btn btn-primary" id="saveBtn">
+                    <span id="saveBtnText">Save Changes</span>
+                    <span id="saveBtnSpinner" class="btn-spinner" style="display: none;"></span>
+                </button>
+            </div>
+        </form>
+    </div>
+</div>
+
+<style>
+.settings-header {
+  margin-bottom: var(--spacing-8);
+}
+
+.form-section {
+  margin-bottom: var(--spacing-8);
+  padding-bottom: var(--spacing-6);
+  border-bottom: 1px solid var(--color-border);
+}
+
+.form-section:last-of-type {
+  border-bottom: none;
+  margin-bottom: 0;
+  padding-bottom: 0;
+}
+
+.form-section-title {
+  font-size: var(--heading-h3-size);
+  font-weight: var(--heading-h3-weight);
+  margin-bottom: var(--spacing-6);
+  color: var(--color-text-primary);
+}
+
+.form-group {
+  margin-bottom: var(--spacing-6);
+}
+
+.form-label {
+  display: block;
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-medium);
+  color: var(--color-text-primary);
+  margin-bottom: var(--spacing-2);
+}
+
+.form-input,
+.form-select {
+  width: 100%;
+  padding: var(--spacing-3) var(--spacing-4);
+  font-size: var(--font-size-base);
+  color: var(--color-text-primary);
+  background: var(--color-bg-primary);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  transition: all var(--transition-fast);
+}
+
+.form-input:focus,
+.form-select:focus {
+  outline: none;
+  border-color: var(--color-primary);
+  box-shadow: 0 0 0 3px var(--color-primary-light);
+}
+
+.form-input:disabled {
+  background: var(--color-bg-secondary);
+  color: var(--color-text-secondary);
+  cursor: not-allowed;
+}
+
+.form-input-wrapper {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-1);
+}
+
+.form-input-hint {
+  font-size: var(--font-size-xs);
+  color: var(--color-text-secondary);
+  margin-top: var(--spacing-1);
+}
+
+.form-error {
+  display: block;
+  font-size: var(--font-size-xs);
+  color: var(--color-error);
+  margin-top: var(--spacing-1);
+  min-height: 1.25rem;
+}
+
+.form-errors {
+  display: none;
+  padding: var(--spacing-3) var(--spacing-4);
+  background: #fef2f2;
+  border: 1px solid #fecaca;
+  border-radius: var(--radius-md);
+  color: var(--color-error);
+  font-size: var(--font-size-sm);
+  margin-bottom: var(--spacing-4);
+}
+
+.form-errors.show {
+  display: block;
+}
+
+.subdomain-display {
+  display: flex;
+  align-items: center;
+  gap: 0;
+  padding: var(--spacing-3) var(--spacing-4);
+  background: var(--color-bg-secondary);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+}
+
+.subdomain-prefix,
+.subdomain-suffix {
+  font-size: var(--font-size-sm);
+  color: var(--color-text-secondary);
+  padding: 0 var(--spacing-2);
+}
+
+.subdomain-input {
+  flex: 1;
+  border: none;
+  background: transparent;
+  padding: 0;
+}
+
+.form-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--spacing-3);
+  margin-top: var(--spacing-8);
+  padding-top: var(--spacing-6);
+  border-top: 1px solid var(--color-border);
+}
+
+@media (max-width: 640px) {
+  .form-actions {
+    flex-direction: column-reverse;
+  }
+  
+  .form-actions .btn {
+    width: 100%;
+  }
+}
+</style>
+
+<script>
+document.addEventListener('DOMContentLoaded', function() {
+  const form = document.getElementById('profileForm');
+  const saveBtn = document.getElementById('saveBtn');
+  const saveBtnText = document.getElementById('saveBtnText');
+  const saveBtnSpinner = document.getElementById('saveBtnSpinner');
+  const formErrors = document.getElementById('formErrors');
+  
+  // Get timezone from select
+  const timezoneSelect = document.getElementById('timezone');
+  
+  // Form validation
+  function validateForm() {
+    let isValid = true;
+    const errors = [];
+    
+    // Clear previous errors
+    document.querySelectorAll('.form-error').forEach(el => el.textContent = '');
+    formErrors.classList.remove('show');
+    formErrors.textContent = '';
+    
+    // Validate full name
+    const fullName = document.getElementById('fullName').value.trim();
+    if (!fullName) {
+      document.getElementById('fullNameError').textContent = 'Full name is required';
+      isValid = false;
+    }
+    
+    // Validate company name
+    const companyName = document.getElementById('companyName').value.trim();
+    if (!companyName) {
+      document.getElementById('companyNameError').textContent = 'Company name is required';
+      isValid = false;
+    }
+    
+    // Validate timezone
+    const timezone = timezoneSelect.value;
+    if (!timezone) {
+      document.getElementById('timezoneError').textContent = 'Timezone is required';
+      isValid = false;
+    }
+    
+    return isValid;
+  }
+  
+  // Set loading state
+  function setLoading(loading) {
+    saveBtn.disabled = loading;
+    if (loading) {
+      saveBtnText.style.display = 'none';
+      saveBtnSpinner.style.display = 'inline-block';
+    } else {
+      saveBtnText.style.display = 'inline';
+      saveBtnSpinner.style.display = 'none';
+    }
+  }
+  
+  // Show error message
+  function showError(message) {
+    formErrors.textContent = message;
+    formErrors.classList.add('show');
+    formErrors.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  }
+  
+  // Show success toast
+  function showSuccess(message) {
+    if (typeof showToast === 'function') {
+      showToast('success-toast', message, 'success');
+    } else {
+      alert(message);
+    }
+  }
+  
+  // Form submission
+  form.addEventListener('submit', async function(e) {
+    e.preventDefault();
+    
+    if (!validateForm()) {
+      showError('Please fix the errors above');
+      return;
+    }
+    
+    setLoading(true);
+    
+    const formData = {
+      full_name: document.getElementById('fullName').value.trim(),
+      company_name: document.getElementById('companyName').value.trim(),
+      timezone: timezoneSelect.value,
+    };
+    
+    try {
+      // Update user metadata (full_name)
+      const userResponse = await fetch('/api/v1/auth/user/', {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${localStorage.getItem('access_token')}`
+        },
+        body: JSON.stringify({
+          metadata: {
+            full_name: formData.full_name
+          }
+        })
+      });
+      
+      if (!userResponse.ok) {
+        const userError = await userResponse.json();
+        throw new Error(userError.detail || 'Failed to update user information');
+      }
+      
+      // Update tenant (company_name and timezone)
+      const tenantResponse = await fetch('/api/v1/tenancy/timezone/', {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${localStorage.getItem('access_token')}`
+        },
+        body: JSON.stringify({
+          timezone: formData.timezone,
+          company_name: formData.company_name
+        })
+      });
+      
+      if (!tenantResponse.ok) {
+        const tenantError = await tenantResponse.json();
+        throw new Error(tenantError.detail || 'Failed to update tenant information');
+      }
+      
+      showSuccess('Profile updated successfully!');
+      
+      // Reload page after a short delay to show updated data
+      setTimeout(() => {
+        window.location.reload();
+      }, 1000);
+      
+    } catch (error) {
+      console.error('Profile update error:', error);
+      showError(error.message || 'Failed to update profile. Please try again.');
+    } finally {
+      setLoading(false);
+    }
+  });
+  
+  // Cancel button
+  document.getElementById('cancelBtn').addEventListener('click', function() {
+    window.location.href = '{% url "app:dashboard" %}';
+  });
+});
+</script>
+{% endblock %}

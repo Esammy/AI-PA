@@ -1,0 +1,123 @@
+{% comment %}
+Input Component
+Usage: {% include 'components/input.html' with id="email" name="email" label="Email" type="email" required=True %}
+Parameters:
+  - id: Input ID (required)
+  - name: Input name (required)
+  - label: Label text (optional)
+  - type: Input type (default: text)
+  - placeholder: Placeholder text (optional)
+  - value: Initial value (optional)
+  - required: true/false (default: false)
+  - disabled: true/false (default: false)
+  - error: Error message (optional)
+  - help_text: Help text below input (optional)
+  - class: Additional CSS classes
+{% endcomment %}
+
+{% load static %}
+
+<div class="form-group">
+  {% if label %}
+    <label for="{{ id }}" class="form-label">
+      {{ label }}
+      {% if required %}<span class="text-error" aria-label="required">*</span>{% endif %}
+    </label>
+  {% endif %}
+  
+  <input type="{{ type|default:'text' }}"
+         id="{{ id }}"
+         name="{{ name }}"
+         class="form-input {% if error %}form-input-error{% endif %} {{ class|default:'' }}"
+         {% if placeholder %}placeholder="{{ placeholder }}"{% endif %}
+         {% if value %}value="{{ value }}"{% endif %}
+         {% if required %}required{% endif %}
+         {% if disabled %}disabled{% endif %}
+         {% if error %}aria-invalid="true" aria-describedby="{{ id }}-error"{% endif %}>
+  
+  {% if help_text and not error %}
+    <p class="form-help-text" id="{{ id }}-help">{{ help_text }}</p>
+  {% endif %}
+  
+  {% if error %}
+    <p class="form-error-text" id="{{ id }}-error" role="alert">{{ error }}</p>
+  {% endif %}
+</div>
+
+<style>
+.form-group {
+  margin-bottom: var(--spacing-5);
+}
+
+.form-label {
+  display: block;
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-medium);
+  color: var(--color-text-primary);
+  margin-bottom: var(--spacing-2);
+}
+
+.form-input {
+  width: 100%;
+  height: 40px;
+  padding: var(--spacing-3) var(--spacing-4);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  font-size: var(--font-size-base);
+  font-family: inherit;
+  line-height: 1.5;
+  color: var(--color-text-primary);
+  background-color: var(--color-bg-primary);
+  transition: all var(--transition-base);
+}
+
+.form-input::placeholder {
+  color: var(--color-text-muted);
+}
+
+.form-input:hover:not(:disabled) {
+  border-color: var(--color-gray-300);
+}
+
+.form-input:focus {
+  outline: none;
+  border-color: var(--color-border-focus);
+  box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.1);
+}
+
+.form-input:disabled {
+  background-color: var(--color-bg-secondary);
+  color: var(--color-text-muted);
+  cursor: not-allowed;
+}
+
+.form-input-error {
+  border-color: var(--color-error);
+}
+
+.form-input-error:focus {
+  border-color: var(--color-error);
+  box-shadow: 0 0 0 3px rgba(239, 68, 68, 0.1);
+}
+
+.form-help-text {
+  margin-top: var(--spacing-1);
+  font-size: var(--font-size-xs);
+  color: var(--color-text-secondary);
+}
+
+.form-error-text {
+  margin-top: var(--spacing-1);
+  font-size: var(--font-size-xs);
+  color: var(--color-error);
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-1);
+}
+
+.form-error-text::before {
+  content: "⚠";
+  font-size: var(--font-size-sm);
+}
+</style>
+

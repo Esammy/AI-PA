@@ -1,0 +1,815 @@
+{% extends 'app/settings/base.html' %}
+{% load static %}
+
+{% block breadcrumbs %}
+<nav class="breadcrumbs" aria-label="Breadcrumb">
+    <a href="{% url 'app:dashboard' %}">Dashboard</a>
+    <span aria-hidden="true">/</span>
+    <a href="{% url 'app:settings-base' %}">Settings</a>
+    <span aria-hidden="true">/</span>
+    <span>Assistant</span>
+</nav>
+{% endblock %}
+
+{% block settings_content %}
+<div class="settings-container">
+    <div class="settings-header">
+        <h1 class="page-title">Assistant Configuration</h1>
+        <p class="page-subtitle">Customize your AI assistant's personality and behavior</p>
+    </div>
+    
+    <div class="settings-content">
+        <!-- Tabs -->
+        <div class="assistant-tabs" role="tablist">
+            <button type="button" 
+                    class="assistant-tab assistant-tab-active" 
+                    data-tab="public"
+                    role="tab"
+                    aria-selected="true"
+                    aria-controls="public-panel">
+                Public Assistant
+            </button>
+            <button type="button" 
+                    class="assistant-tab" 
+                    data-tab="boss"
+                    role="tab"
+                    aria-selected="false"
+                    aria-controls="boss-panel">
+                Boss Assistant
+            </button>
+        </div>
+        
+        <!-- Public Assistant Panel -->
+        <div id="public-panel" class="assistant-panel assistant-panel-active" role="tabpanel">
+            <div class="assistant-form-layout">
+                <form id="publicAssistantForm" class="assistant-form" novalidate>
+                <input type="hidden" name="agent_role" value="public_assistant">
+                
+                <div class="form-section">
+                    <h2 class="form-section-title">Persona</h2>
+                    
+                    <div class="form-group">
+                        <label class="form-label" for="publicPersonaName">Persona Name</label>
+                        <input
+                            type="text"
+                            id="publicPersonaName"
+                            name="persona_name"
+                            class="form-input"
+                            value="{{ public_config.persona_name|default:'' }}"
+                            placeholder="e.g., Alex, Sarah, Executive Assistant"
+                            maxlength="100"
+                        />
+                        <span class="form-hint">Give your assistant a name or identity</span>
+                    </div>
+                    
+                    <div class="form-group">
+                        <label class="form-label" for="publicPersonaDescription">Description</label>
+                        <textarea
+                            id="publicPersonaDescription"
+                            name="persona_description"
+                            class="form-textarea"
+                            rows="3"
+                            placeholder="Describe your assistant's personality and role..."
+                        >{{ public_config.persona_description|default:'' }}</textarea>
+                        <span class="form-hint">Detailed description of the assistant's personality</span>
+                    </div>
+                </div>
+                
+                <div class="form-section">
+                    <h2 class="form-section-title">Communication Style</h2>
+                    
+                    <div class="form-row">
+                        <div class="form-group">
+                            <label class="form-label" for="publicTone">Tone</label>
+                            <select id="publicTone" name="tone" class="form-select">
+                                <option value="professional" {% if public_config.tone == 'professional' or not public_config %}selected{% endif %}>Professional</option>
+                                <option value="friendly" {% if public_config.tone == 'friendly' %}selected{% endif %}>Friendly</option>
+                                <option value="formal" {% if public_config.tone == 'formal' %}selected{% endif %}>Formal</option>
+                                <option value="casual" {% if public_config.tone == 'casual' %}selected{% endif %}>Casual</option>
+                            </select>
+                        </div>
+                        
+                        <div class="form-group">
+                            <label class="form-label" for="publicLanguageStyle">Language Style</label>
+                            <select id="publicLanguageStyle" name="language_style" class="form-select">
+                                <option value="clear" {% if public_config.language_style == 'clear' or not public_config %}selected{% endif %}>Clear</option>
+                                <option value="concise" {% if public_config.language_style == 'concise' %}selected{% endif %}>Concise</option>
+                                <option value="detailed" {% if public_config.language_style == 'detailed' %}selected{% endif %}>Detailed</option>
+                                <option value="conversational" {% if public_config.language_style == 'conversational' %}selected{% endif %}>Conversational</option>
+                            </select>
+                        </div>
+                    </div>
+                </div>
+                
+                <div class="form-section">
+                    <h2 class="form-section-title">Messages</h2>
+                    
+                    <div class="form-group">
+                        <label class="form-label" for="publicGreeting">Greeting Message</label>
+                        <textarea
+                            id="publicGreeting"
+                            name="greeting_message"
+                            class="form-textarea"
+                            rows="2"
+                            placeholder="Custom greeting message (optional)"
+                        >{{ public_config.greeting_message|default:'' }}</textarea>
+                        <span class="form-hint">Leave empty to use default greeting</span>
+                    </div>
+                    
+                    <div class="form-group">
+                        <label class="form-label" for="publicCustomInstructions">Custom Instructions</label>
+                        <textarea
+                            id="publicCustomInstructions"
+                            name="custom_instructions"
+                            class="form-textarea"
+                            rows="6"
+                            placeholder="Add custom instructions for how the assistant should behave..."
+                        >{{ public_config.custom_instructions|default:'' }}</textarea>
+                        <span class="form-hint">Specific behaviors, preferences, or guidelines for your assistant</span>
+                    </div>
+                </div>
+                
+                <!-- Capability Policy -->
+                <div class="form-section">
+                    <h2 class="form-section-title">Capability Policy</h2>
+                    <p class="form-hint">Control what your assistant can do</p>
+                    
+                    <div class="capability-group">
+                        <h3 class="capability-group-title">Calendar</h3>
+                        <div class="capability-toggles">
+                            <label class="capability-toggle">
+                                <input type="checkbox" name="calendar_read" id="publicCalendarRead" checked>
+                                <span class="toggle-label">Read Calendar</span>
+                                <span class="toggle-badge">Safe</span>
+                            </label>
+                            <label class="capability-toggle">
+                                <input type="checkbox" name="calendar_create" id="publicCalendarCreate" checked>
+                                <span class="toggle-label">Create Events</span>
+                                <span class="toggle-badge warning">Modify</span>
+                            </label>
+                            <label class="capability-toggle">
+                                <input type="checkbox" name="calendar_update" id="publicCalendarUpdate" checked>
+                                <span class="toggle-label">Update Events</span>
+                                <span class="toggle-badge warning">Modify</span>
+                            </label>
+                            <label class="capability-toggle">
+                                <input type="checkbox" name="calendar_delete" id="publicCalendarDelete">
+                                <span class="toggle-label">Delete Events</span>
+                                <span class="toggle-badge danger">Destructive</span>
+                            </label>
+                        </div>
+                    </div>
+                    
+                    <div class="capability-group">
+                        <h3 class="capability-group-title">Email</h3>
+                        <div class="capability-toggles">
+                            <label class="capability-toggle">
+                                <input type="checkbox" name="email_send" id="publicEmailSend">
+                                <span class="toggle-label">Send Email</span>
+                                <span class="toggle-badge warning">Modify</span>
+                            </label>
+                        </div>
+                    </div>
+                    
+                    <div class="capability-group">
+                        <h3 class="capability-group-title">Notifications</h3>
+                        <div class="capability-toggles">
+                            <label class="capability-toggle">
+                                <input type="checkbox" name="notifications_send" id="publicNotificationsSend" checked>
+                                <span class="toggle-label">Send Notifications</span>
+                                <span class="toggle-badge">Safe</span>
+                            </label>
+                        </div>
+                    </div>
+                </div>
+                
+                <div class="form-actions">
+                    <button type="button" class="btn btn-secondary" id="publicTestBtn">Test Assistant</button>
+                    <button type="submit" class="btn btn-primary" id="publicSaveBtn">
+                        <span id="publicSaveBtnText">Save Configuration</span>
+                        <span id="publicSaveBtnSpinner" class="btn-spinner" style="display: none;"></span>
+                    </button>
+                </div>
+                </form>
+                
+                <!-- Live Preview Panel -->
+                <div class="assistant-preview-panel">
+                    <h3 class="preview-title">Live Preview</h3>
+                    <div class="preview-content">
+                        <div class="preview-message assistant-message">
+                            <div class="preview-avatar">AI</div>
+                            <div class="preview-text" id="publicPreviewText">
+                                Hi! I'm your AI assistant. How can I help you today?
+                            </div>
+                        </div>
+                        <div class="preview-example">
+                            <p class="preview-example-label">Example response:</p>
+                            <div class="preview-example-text" id="publicPreviewExample">
+                                Based on your current configuration, I'll respond in a professional, clear manner.
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+        
+        <!-- Boss Assistant Panel -->
+        <div id="boss-panel" class="assistant-panel" role="tabpanel" style="display: none;">
+            <div class="assistant-form-layout">
+                <form id="bossAssistantForm" class="assistant-form" novalidate>
+                <input type="hidden" name="agent_role" value="boss_assistant">
+                
+                <div class="form-section">
+                    <h2 class="form-section-title">Persona</h2>
+                    
+                    <div class="form-group">
+                        <label class="form-label" for="bossPersonaName">Persona Name</label>
+                        <input
+                            type="text"
+                            id="bossPersonaName"
+                            name="persona_name"
+                            class="form-input"
+                            value="{{ boss_config.persona_name|default:'' }}"
+                            placeholder="e.g., Alex, Sarah, Executive Assistant"
+                            maxlength="100"
+                        />
+                        <span class="form-hint">Give your assistant a name or identity</span>
+                    </div>
+                    
+                    <div class="form-group">
+                        <label class="form-label" for="bossPersonaDescription">Description</label>
+                        <textarea
+                            id="bossPersonaDescription"
+                            name="persona_description"
+                            class="form-textarea"
+                            rows="3"
+                            placeholder="Describe your assistant's personality and role..."
+                        >{{ boss_config.persona_description|default:'' }}</textarea>
+                        <span class="form-hint">Detailed description of the assistant's personality</span>
+                    </div>
+                </div>
+                
+                <div class="form-section">
+                    <h2 class="form-section-title">Communication Style</h2>
+                    
+                    <div class="form-row">
+                        <div class="form-group">
+                            <label class="form-label" for="bossTone">Tone</label>
+                            <select id="bossTone" name="tone" class="form-select">
+                                <option value="professional" {% if boss_config.tone == 'professional' or not boss_config %}selected{% endif %}>Professional</option>
+                                <option value="friendly" {% if boss_config.tone == 'friendly' %}selected{% endif %}>Friendly</option>
+                                <option value="formal" {% if boss_config.tone == 'formal' %}selected{% endif %}>Formal</option>
+                                <option value="casual" {% if boss_config.tone == 'casual' %}selected{% endif %}>Casual</option>
+                            </select>
+                        </div>
+                        
+                        <div class="form-group">
+                            <label class="form-label" for="bossLanguageStyle">Language Style</label>
+                            <select id="bossLanguageStyle" name="language_style" class="form-select">
+                                <option value="clear" {% if boss_config.language_style == 'clear' or not boss_config %}selected{% endif %}>Clear</option>
+                                <option value="concise" {% if boss_config.language_style == 'concise' %}selected{% endif %}>Concise</option>
+                                <option value="detailed" {% if boss_config.language_style == 'detailed' %}selected{% endif %}>Detailed</option>
+                                <option value="conversational" {% if boss_config.language_style == 'conversational' %}selected{% endif %}>Conversational</option>
+                            </select>
+                        </div>
+                    </div>
+                </div>
+                
+                <div class="form-section">
+                    <h2 class="form-section-title">Messages</h2>
+                    
+                    <div class="form-group">
+                        <label class="form-label" for="bossGreeting">Greeting Message</label>
+                        <textarea
+                            id="bossGreeting"
+                            name="greeting_message"
+                            class="form-textarea"
+                            rows="2"
+                            placeholder="Custom greeting message (optional)"
+                        >{{ boss_config.greeting_message|default:'' }}</textarea>
+                        <span class="form-hint">Leave empty to use default greeting</span>
+                    </div>
+                    
+                    <div class="form-group">
+                        <label class="form-label" for="bossCustomInstructions">Custom Instructions</label>
+                        <textarea
+                            id="bossCustomInstructions"
+                            name="custom_instructions"
+                            class="form-textarea"
+                            rows="6"
+                            placeholder="Add custom instructions for how the assistant should behave..."
+                        >{{ boss_config.custom_instructions|default:'' }}</textarea>
+                        <span class="form-hint">Specific behaviors, preferences, or guidelines for your assistant</span>
+                    </div>
+                </div>
+                
+                <!-- Capability Policy -->
+                <div class="form-section">
+                    <h2 class="form-section-title">Capability Policy</h2>
+                    <p class="form-hint">Control what your assistant can do</p>
+                    
+                    <div class="capability-group">
+                        <h3 class="capability-group-title">Calendar</h3>
+                        <div class="capability-toggles">
+                            <label class="capability-toggle">
+                                <input type="checkbox" name="calendar_read" id="bossCalendarRead" checked>
+                                <span class="toggle-label">Read Calendar</span>
+                                <span class="toggle-badge">Safe</span>
+                            </label>
+                            <label class="capability-toggle">
+                                <input type="checkbox" name="calendar_create" id="bossCalendarCreate" checked>
+                                <span class="toggle-label">Create Events</span>
+                                <span class="toggle-badge warning">Modify</span>
+                            </label>
+                            <label class="capability-toggle">
+                                <input type="checkbox" name="calendar_update" id="bossCalendarUpdate" checked>
+                                <span class="toggle-label">Update Events</span>
+                                <span class="toggle-badge warning">Modify</span>
+                            </label>
+                            <label class="capability-toggle">
+                                <input type="checkbox" name="calendar_delete" id="bossCalendarDelete" checked>
+                                <span class="toggle-label">Delete Events</span>
+                                <span class="toggle-badge danger">Destructive</span>
+                            </label>
+                        </div>
+                    </div>
+                    
+                    <div class="capability-group">
+                        <h3 class="capability-group-title">Email</h3>
+                        <div class="capability-toggles">
+                            <label class="capability-toggle">
+                                <input type="checkbox" name="email_send" id="bossEmailSend" checked>
+                                <span class="toggle-label">Send Email</span>
+                                <span class="toggle-badge warning">Modify</span>
+                            </label>
+                        </div>
+                    </div>
+                    
+                    <div class="capability-group">
+                        <h3 class="capability-group-title">Notifications</h3>
+                        <div class="capability-toggles">
+                            <label class="capability-toggle">
+                                <input type="checkbox" name="notifications_send" id="bossNotificationsSend" checked>
+                                <span class="toggle-label">Send Notifications</span>
+                                <span class="toggle-badge">Safe</span>
+                            </label>
+                        </div>
+                    </div>
+                </div>
+                
+                <div class="form-actions">
+                    <button type="button" class="btn btn-secondary" id="bossTestBtn">Test Assistant</button>
+                    <button type="submit" class="btn btn-primary" id="bossSaveBtn">
+                        <span id="bossSaveBtnText">Save Configuration</span>
+                        <span id="bossSaveBtnSpinner" class="btn-spinner" style="display: none;"></span>
+                    </button>
+                </div>
+                </form>
+                
+                <!-- Live Preview Panel -->
+                <div class="assistant-preview-panel">
+                    <h3 class="preview-title">Live Preview</h3>
+                    <div class="preview-content">
+                        <div class="preview-message assistant-message">
+                            <div class="preview-avatar">AI</div>
+                            <div class="preview-text" id="bossPreviewText">
+                                Hi! I'm your AI assistant. How can I help you today?
+                            </div>
+                        </div>
+                        <div class="preview-example">
+                            <p class="preview-example-label">Example response:</p>
+                            <div class="preview-example-text" id="bossPreviewExample">
+                                Based on your current configuration, I'll respond in a professional, clear manner.
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<style>
+.assistant-tabs {
+  display: flex;
+  gap: var(--spacing-2);
+  margin-bottom: var(--spacing-6);
+  border-bottom: 2px solid var(--color-border);
+}
+
+.assistant-tab {
+  padding: var(--spacing-3) var(--spacing-6);
+  background: none;
+  border: none;
+  border-bottom: 2px solid transparent;
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-base);
+  font-weight: var(--font-weight-medium);
+  cursor: pointer;
+  transition: all var(--transition-fast);
+  margin-bottom: -2px;
+}
+
+.assistant-tab:hover {
+  color: var(--color-primary);
+}
+
+.assistant-tab-active {
+  color: var(--color-primary);
+  border-bottom-color: var(--color-primary);
+}
+
+.assistant-panel {
+  display: none;
+}
+
+.assistant-panel-active {
+  display: block;
+}
+
+.assistant-form-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1.2fr) minmax(0, 0.8fr);
+  gap: var(--spacing-8);
+  margin-top: var(--spacing-6);
+}
+
+.assistant-form {
+  /* Form takes left column */
+}
+
+/* Capability Policy */
+.capability-group {
+  margin-bottom: var(--spacing-6);
+  padding: var(--spacing-4);
+  background: var(--color-bg-secondary);
+  border-radius: var(--radius-md);
+}
+
+.capability-group-title {
+  font-size: var(--font-size-base);
+  font-weight: var(--font-weight-semibold);
+  color: var(--color-text-primary);
+  margin-bottom: var(--spacing-3);
+}
+
+.capability-toggles {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-2);
+}
+
+.capability-toggle {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-3);
+  padding: var(--spacing-2);
+  cursor: pointer;
+  border-radius: var(--radius-sm);
+  transition: background 0.2s ease;
+}
+
+.capability-toggle:hover {
+  background: var(--color-bg-primary);
+}
+
+.capability-toggle input[type="checkbox"] {
+  width: 20px;
+  height: 20px;
+  cursor: pointer;
+}
+
+.toggle-label {
+  flex: 1;
+  font-size: var(--font-size-sm);
+  color: var(--color-text-primary);
+  font-weight: var(--font-weight-medium);
+}
+
+.toggle-badge {
+  font-size: var(--font-size-xs);
+  padding: 2px 8px;
+  border-radius: var(--radius-sm);
+  font-weight: var(--font-weight-medium);
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+
+.toggle-badge:not(.warning):not(.danger) {
+  background: var(--color-success-light);
+  color: var(--color-success);
+}
+
+.toggle-badge.warning {
+  background: #fef3c7;
+  color: #b45309;
+}
+
+.toggle-badge.danger {
+  background: #fee2e2;
+  color: var(--color-error);
+}
+
+/* Live Preview Panel */
+.assistant-preview-panel {
+  background: var(--color-bg-secondary);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  padding: var(--spacing-5);
+  position: sticky;
+  top: var(--spacing-4);
+  max-height: calc(100vh - var(--spacing-8));
+  overflow-y: auto;
+}
+
+.preview-title {
+  font-size: var(--font-size-lg);
+  font-weight: var(--font-weight-semibold);
+  color: var(--color-text-primary);
+  margin-bottom: var(--spacing-4);
+}
+
+.preview-content {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-4);
+}
+
+.preview-message {
+  display: flex;
+  gap: var(--spacing-3);
+  align-items: flex-start;
+}
+
+.preview-avatar {
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  background: var(--color-primary);
+  color: white;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-semibold);
+  flex-shrink: 0;
+}
+
+.preview-text {
+  flex: 1;
+  padding: var(--spacing-3);
+  background: var(--color-bg-primary);
+  border-radius: var(--radius-md);
+  font-size: var(--font-size-sm);
+  color: var(--color-text-primary);
+  line-height: 1.5;
+}
+
+.preview-example {
+  padding-top: var(--spacing-4);
+  border-top: 1px solid var(--color-border);
+}
+
+.preview-example-label {
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-medium);
+  color: var(--color-text-secondary);
+  margin-bottom: var(--spacing-2);
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+
+.preview-example-text {
+  font-size: var(--font-size-sm);
+  color: var(--color-text-primary);
+  line-height: 1.6;
+  padding: var(--spacing-3);
+  background: var(--color-bg-primary);
+  border-radius: var(--radius-md);
+  border-left: 3px solid var(--color-primary);
+}
+
+.form-row {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: var(--spacing-4);
+}
+
+.form-textarea {
+  width: 100%;
+  padding: var(--spacing-3) var(--spacing-4);
+  font-size: var(--font-size-base);
+  font-family: inherit;
+  color: var(--color-text-primary);
+  background: var(--color-bg-primary);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  resize: vertical;
+  transition: all var(--transition-fast);
+}
+
+.form-textarea:focus {
+  outline: none;
+  border-color: var(--color-primary);
+  box-shadow: 0 0 0 3px var(--color-primary-light);
+}
+
+@media (max-width: 1024px) {
+  .assistant-form-layout {
+    grid-template-columns: 1fr;
+  }
+  
+  .assistant-preview-panel {
+    position: static;
+    max-height: none;
+  }
+}
+
+@media (max-width: 640px) {
+  .form-row {
+    grid-template-columns: 1fr;
+  }
+}
+</style>
+
+<script>
+document.addEventListener('DOMContentLoaded', function() {
+  // Tab switching
+  const tabs = document.querySelectorAll('.assistant-tab');
+  const panels = document.querySelectorAll('.assistant-panel');
+  
+  tabs.forEach(tab => {
+    tab.addEventListener('click', function() {
+      const targetTab = this.getAttribute('data-tab');
+      
+      // Update tabs
+      tabs.forEach(t => {
+        t.classList.remove('assistant-tab-active');
+        t.setAttribute('aria-selected', 'false');
+      });
+      this.classList.add('assistant-tab-active');
+      this.setAttribute('aria-selected', 'true');
+      
+      // Update panels
+      panels.forEach(p => {
+        p.classList.remove('assistant-panel-active');
+        p.style.display = 'none';
+      });
+      
+      const targetPanel = document.getElementById(`${targetTab}-panel`);
+      if (targetPanel) {
+        targetPanel.classList.add('assistant-panel-active');
+        targetPanel.style.display = 'block';
+      }
+    });
+  });
+  
+  // Form submission handlers
+  function setupForm(formId, saveBtnId, saveBtnTextId, saveBtnSpinnerId) {
+    const form = document.getElementById(formId);
+    const saveBtn = document.getElementById(saveBtnId);
+    const saveBtnText = document.getElementById(saveBtnTextId);
+    const saveBtnSpinner = document.getElementById(saveBtnSpinnerId);
+    
+    if (!form || !saveBtn) return;
+    
+    function setLoading(loading) {
+      saveBtn.disabled = loading;
+      if (loading) {
+        saveBtnText.style.display = 'none';
+        saveBtnSpinner.style.display = 'inline-block';
+      } else {
+        saveBtnText.style.display = 'inline';
+        saveBtnSpinner.style.display = 'none';
+      }
+    }
+    
+    function showSuccess(message) {
+      if (typeof showToast === 'function') {
+        showToast('success-toast', message, 'success');
+      } else {
+        alert(message);
+      }
+    }
+    
+    function showError(message) {
+      if (typeof showToast === 'function') {
+        showToast('error-toast', message, 'error');
+      } else {
+        alert(message);
+      }
+    }
+    
+    form.addEventListener('submit', async function(e) {
+      e.preventDefault();
+      
+      setLoading(true);
+      
+      const formData = new FormData(form);
+      const data = Object.fromEntries(formData.entries());
+      
+      try {
+        const response = await fetch('/api/v1/agent-config/', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${localStorage.getItem('access_token')}`
+          },
+          body: JSON.stringify(data)
+        });
+        
+        const result = await response.json();
+        
+        if (!response.ok) {
+          throw new Error(result.detail || result.error || 'Failed to save configuration');
+        }
+        
+        showSuccess('Assistant configuration saved successfully!');
+        
+      } catch (error) {
+        console.error('Save error:', error);
+        showError(error.message || 'Failed to save configuration. Please try again.');
+      } finally {
+        setLoading(false);
+      }
+    });
+  }
+  
+  // Setup both forms
+  setupForm('publicAssistantForm', 'publicSaveBtn', 'publicSaveBtnText', 'publicSaveBtnSpinner');
+  setupForm('bossAssistantForm', 'bossSaveBtn', 'bossSaveBtnText', 'bossSaveBtnSpinner');
+  
+  // Test buttons (open chat)
+  document.getElementById('publicTestBtn')?.addEventListener('click', function() {
+    window.open('{% url "app:chat" %}', '_blank');
+  });
+  
+  document.getElementById('bossTestBtn')?.addEventListener('click', function() {
+    window.open('{% url "app:chat" %}', '_blank');
+  });
+  
+  // Live Preview Updates
+  function updatePreview(prefix) {
+    const personaName = document.getElementById(`${prefix}PersonaName`)?.value || 'Assistant';
+    const tone = document.getElementById(`${prefix}Tone`)?.value || 'professional';
+    const languageStyle = document.getElementById(`${prefix}LanguageStyle`)?.value || 'clear';
+    const greeting = document.getElementById(`${prefix}Greeting`)?.value || '';
+    const customInstructions = document.getElementById(`${prefix}CustomInstructions`)?.value || '';
+    
+    const previewText = document.getElementById(`${prefix}PreviewText`);
+    const previewExample = document.getElementById(`${prefix}PreviewExample`);
+    
+    if (previewText) {
+      const greetingText = greeting || `Hi! I'm ${personaName}, your AI assistant. How can I help you today?`;
+      previewText.textContent = greetingText;
+    }
+    
+    if (previewExample) {
+      const toneMap = {
+        professional: 'professional and courteous',
+        friendly: 'warm and approachable',
+        formal: 'formal and respectful',
+        casual: 'relaxed and conversational'
+      };
+      
+      const styleMap = {
+        clear: 'clear and easy to understand',
+        concise: 'brief and to the point',
+        detailed: 'comprehensive and thorough',
+        conversational: 'natural and flowing'
+      };
+      
+      let example = `I'll respond in a ${toneMap[tone] || 'professional'} manner, keeping my messages ${styleMap[languageStyle] || 'clear'}.`;
+      
+      if (customInstructions) {
+        example += ` I'll also follow your custom instructions: "${customInstructions.substring(0, 50)}${customInstructions.length > 50 ? '...' : ''}"`;
+      }
+      
+      previewExample.textContent = example;
+    }
+  }
+  
+  // Update previews on input
+  ['public', 'boss'].forEach(prefix => {
+    const inputs = [
+      `${prefix}PersonaName`,
+      `${prefix}Tone`,
+      `${prefix}LanguageStyle`,
+      `${prefix}Greeting`,
+      `${prefix}CustomInstructions`
+    ];
+    
+    inputs.forEach(inputId => {
+      const input = document.getElementById(inputId);
+      if (input) {
+        input.addEventListener('input', () => updatePreview(prefix));
+        input.addEventListener('change', () => updatePreview(prefix));
+      }
+    });
+    
+    // Initial update
+    updatePreview(prefix);
+  });
+});
+</script>
+{% endblock %}

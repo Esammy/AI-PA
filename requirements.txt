@@ -1,1 +1,57 @@
+# Django and REST Framework
+django>=5.2.8
+djangorestframework>=3.15.2
+djangorestframework-simplejwt>=5.3.0
 
+# Environment management
+django-environ>=0.11.2
+
+# Supabase
+supabase>=2.6.0
+python-jose[cryptography]>=3.3.0
+httpx>=0.27.2
+
+# LangChain for LLM providers
+langchain>=0.3.0
+langchain-core>=0.3.0
+langchain-groq>=0.1.0
+langchain-openai>=0.2.0
+langchain-mistralai>=0.1.0
+
+# LangGraph for agent orchestration
+langgraph>=0.2.0
+
+# Redis for state management and caching
+redis>=5.0.0
+hiredis>=2.2.0
+django-redis>=5.4.0
+
+# Google Calendar OAuth2
+google-auth>=2.23.0
+google-api-python-client>=2.100.0
+django-cryptography>=1.1
+django-encrypted-model-fields>=0.7.0
+
+# Date parsing
+python-dateutil>=2.8.2
+pytz>=2024.1
+
+# Rate limiting
+django-ratelimit>=4.1.0
+
+# Structured logging
+python-json-logger>=2.0.7
+
+# Input sanitization
+bleach>=6.1.0
+
+# API Documentation
+drf-spectacular>=0.27.0
+
+# Django Channels for WebSocket support
+channels>=4.0.0
+channels-redis>=4.2.0
+daphne>=4.0.0
+
+# AssemblyAI for real-time transcription
+assemblyai>=0.36.0

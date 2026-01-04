@@ -1,0 +1,1011 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>{% if page_title %}{{ page_title }}{% else %}Manage Your Calendar{% endif %}</title>
+    <meta name="description" content="{% if page_description %}{{ page_description }}{% else %}AI-powered calendar management{% endif %}">
+    
+    <!-- CSRF Token -->
+    {% csrf_token %}
+    
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        :root {
+            --primary-gradient: linear-gradient(135deg, #1e3a8a 0%, #3b82f6 100%);
+            --secondary-gradient: linear-gradient(135deg, #0f172a 0%, #1e40af 100%);
+            --bg-gradient: linear-gradient(135deg, #1e3a8a 0%, #3b82f6 100%);
+            --user-message-bg: linear-gradient(135deg, #3b82f6 0%, #1e40af 100%);
+            --assistant-message-bg: #ffffff;
+            --text-primary: #1a1a1a;
+            --text-secondary: #4b5563;
+            --text-light: #9ca3af;
+            --border-color: #e5e7eb;
+            --shadow-sm: 0 1px 2px 0 rgba(0, 0, 0, 0.05);
+            --shadow-md: 0 4px 6px -1px rgba(0, 0, 0, 0.1), 0 2px 4px -1px rgba(0, 0, 0, 0.06);
+            --shadow-lg: 0 10px 15px -3px rgba(0, 0, 0, 0.1), 0 4px 6px -2px rgba(0, 0, 0, 0.05);
+            --shadow-xl: 0 20px 25px -5px rgba(0, 0, 0, 0.1), 0 10px 10px -5px rgba(0, 0, 0, 0.04);
+            --accent-color: #3b82f6;
+            --success-color: #10b981;
+            --warning-color: #f59e0b;
+            --error-color: #ef4444;
+        }
+
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Roboto', 'Oxygen', 'Ubuntu', 'Cantarell', 'Fira Sans', 'Droid Sans', 'Helvetica Neue', sans-serif;
+            background: var(--bg-gradient);
+            min-height: 100vh;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            padding: 20px;
+            color: var(--text-primary);
+            -webkit-font-smoothing: antialiased;
+            -moz-osx-font-smoothing: grayscale;
+        }
+
+        .chat-container {
+            width: 100%;
+            max-width: 1000px;
+            height: 90vh;
+            max-height: 850px;
+            background: white;
+            border-radius: 24px;
+            box-shadow: var(--shadow-xl);
+            display: flex;
+            flex-direction: column;
+            overflow: hidden;
+            animation: slideUp 0.4s ease-out;
+        }
+
+        @keyframes slideUp {
+            from {
+                opacity: 0;
+                transform: translateY(20px);
+            }
+            to {
+                opacity: 1;
+                transform: translateY(0);
+            }
+        }
+
+        .chat-header {
+            background: var(--primary-gradient);
+            color: white;
+            padding: 24px 28px;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            box-shadow: var(--shadow-md);
+        }
+
+        .header-left {
+            flex: 1;
+        }
+
+        .chat-header h1 {
+            font-size: 1.5rem;
+            font-weight: 600;
+            margin: 0;
+            letter-spacing: -0.02em;
+        }
+
+        .chat-header .subtitle {
+            font-size: 0.875rem;
+            opacity: 0.9;
+            margin-top: 4px;
+            font-weight: 400;
+        }
+
+        .header-right {
+            display: flex;
+            align-items: center;
+            gap: 16px;
+        }
+
+        .user-info {
+            display: flex;
+            align-items: center;
+            gap: 12px;
+            padding: 8px 16px;
+            background: rgba(255, 255, 255, 0.15);
+            border-radius: 12px;
+            backdrop-filter: blur(10px);
+        }
+
+        .user-avatar {
+            width: 32px;
+            height: 32px;
+            border-radius: 50%;
+            background: rgba(255, 255, 255, 0.3);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-weight: 600;
+            font-size: 0.875rem;
+        }
+
+        .user-details {
+            display: flex;
+            flex-direction: column;
+        }
+
+        .user-name {
+            font-size: 0.875rem;
+            font-weight: 500;
+        }
+
+        .user-email {
+            font-size: 0.75rem;
+            opacity: 0.8;
+        }
+
+        .header-actions {
+            display: flex;
+            gap: 8px;
+        }
+
+        .header-button {
+            padding: 8px 16px;
+            background: rgba(255, 255, 255, 0.15);
+            color: white;
+            border: none;
+            border-radius: 8px;
+            font-size: 0.875rem;
+            cursor: pointer;
+            transition: all 0.2s ease;
+            backdrop-filter: blur(10px);
+            text-decoration: none;
+            display: inline-block;
+        }
+
+        .header-button:hover {
+            background: rgba(255, 255, 255, 0.25);
+            transform: translateY(-1px);
+        }
+
+        .status-indicator {
+            width: 12px;
+            height: 12px;
+            background: var(--success-color);
+            border-radius: 50%;
+            box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.2);
+            animation: pulse 2s infinite;
+        }
+
+        @keyframes pulse {
+            0%, 100% {
+                opacity: 1;
+            }
+            50% {
+                opacity: 0.7;
+            }
+        }
+
+        .chat-messages {
+            flex: 1;
+            overflow-y: auto;
+            padding: 24px;
+            background: #f9fafb;
+            scroll-behavior: smooth;
+        }
+
+        .chat-messages::-webkit-scrollbar {
+            width: 6px;
+        }
+
+        .chat-messages::-webkit-scrollbar-track {
+            background: transparent;
+        }
+
+        .chat-messages::-webkit-scrollbar-thumb {
+            background: #d1d5db;
+            border-radius: 3px;
+        }
+
+        .chat-messages::-webkit-scrollbar-thumb:hover {
+            background: #9ca3af;
+        }
+
+        .message {
+            display: flex;
+            margin-bottom: 20px;
+            animation: messageSlide 0.3s ease-out;
+        }
+
+        @keyframes messageSlide {
+            from {
+                opacity: 0;
+                transform: translateY(10px);
+            }
+            to {
+                opacity: 1;
+                transform: translateY(0);
+            }
+        }
+
+        .message.user {
+            justify-content: flex-end;
+        }
+
+        .message.assistant {
+            justify-content: flex-start;
+        }
+
+        .message-bubble {
+            max-width: 75%;
+            padding: 14px 18px;
+            border-radius: 18px;
+            word-wrap: break-word;
+            line-height: 1.6;
+            font-size: 0.9375rem;
+            position: relative;
+            box-shadow: var(--shadow-sm);
+        }
+
+        .message.user .message-bubble {
+            background: var(--user-message-bg);
+            color: white;
+            border-bottom-right-radius: 4px;
+        }
+
+        .message.assistant .message-bubble {
+            background: var(--assistant-message-bg);
+            color: var(--text-primary);
+            border-bottom-left-radius: 4px;
+            border: 1px solid var(--border-color);
+        }
+
+        .message-bubble p {
+            margin: 0;
+        }
+
+        .message-bubble p + p {
+            margin-top: 8px;
+        }
+
+        .message-bubble code {
+            background: rgba(0, 0, 0, 0.1);
+            padding: 2px 6px;
+            border-radius: 4px;
+            font-family: 'Monaco', 'Menlo', 'Ubuntu Mono', monospace;
+            font-size: 0.875em;
+        }
+
+        .message.user .message-bubble code {
+            background: rgba(255, 255, 255, 0.2);
+        }
+
+        /* Tool Results Styling */
+        .tool-results {
+            margin-top: 12px;
+            padding: 12px;
+            background: #f3f4f6;
+            border-radius: 8px;
+            border-left: 3px solid var(--accent-color);
+        }
+
+        .tool-results-title {
+            font-size: 0.75rem;
+            font-weight: 600;
+            color: var(--text-secondary);
+            text-transform: uppercase;
+            letter-spacing: 0.05em;
+            margin-bottom: 8px;
+        }
+
+        .meeting-list {
+            list-style: none;
+            padding: 0;
+            margin: 0;
+        }
+
+        .meeting-item {
+            padding: 10px;
+            background: white;
+            border-radius: 6px;
+            margin-bottom: 8px;
+            border: 1px solid var(--border-color);
+        }
+
+        .meeting-item:last-child {
+            margin-bottom: 0;
+        }
+
+        .meeting-title {
+            font-weight: 600;
+            color: var(--text-primary);
+            margin-bottom: 4px;
+        }
+
+        .meeting-time {
+            font-size: 0.875rem;
+            color: var(--text-secondary);
+        }
+
+        .availability-list {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 8px;
+            margin-top: 8px;
+        }
+
+        .availability-badge {
+            padding: 6px 12px;
+            background: var(--success-color);
+            color: white;
+            border-radius: 16px;
+            font-size: 0.875rem;
+            font-weight: 500;
+        }
+
+        .availability-badge.unavailable {
+            background: var(--error-color);
+        }
+
+        .typing-indicator {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            padding: 14px 18px;
+            background: var(--assistant-message-bg);
+            border-radius: 18px;
+            border-bottom-left-radius: 4px;
+            border: 1px solid var(--border-color);
+            max-width: 75px;
+            box-shadow: var(--shadow-sm);
+        }
+
+        .typing-dot {
+            width: 8px;
+            height: 8px;
+            background: var(--text-light);
+            border-radius: 50%;
+            animation: typing 1.4s infinite;
+        }
+
+        .typing-dot:nth-child(2) {
+            animation-delay: 0.2s;
+        }
+
+        .typing-dot:nth-child(3) {
+            animation-delay: 0.4s;
+        }
+
+        @keyframes typing {
+            0%, 60%, 100% {
+                transform: translateY(0);
+                opacity: 0.7;
+            }
+            30% {
+                transform: translateY(-10px);
+                opacity: 1;
+            }
+        }
+
+        .error-message {
+            background: #fef2f2;
+            color: var(--error-color);
+            padding: 12px 16px;
+            border-radius: 12px;
+            border: 1px solid #fecaca;
+            margin-bottom: 16px;
+            font-size: 0.875rem;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+
+        .error-message::before {
+            content: "⚠️";
+            font-size: 1.2rem;
+        }
+
+        .chat-input-container {
+            padding: 20px 24px;
+            background: white;
+            border-top: 1px solid var(--border-color);
+            display: flex;
+            gap: 12px;
+            align-items: flex-end;
+        }
+
+        .chat-input-wrapper {
+            flex: 1;
+            position: relative;
+        }
+
+        .chat-input {
+            width: 100%;
+            padding: 14px 18px;
+            border: 2px solid var(--border-color);
+            border-radius: 24px;
+            font-size: 0.9375rem;
+            font-family: inherit;
+            resize: none;
+            outline: none;
+            transition: all 0.2s ease;
+            background: #f9fafb;
+            min-height: 52px;
+            max-height: 120px;
+        }
+
+        .chat-input:focus {
+            border-color: var(--accent-color);
+            background: white;
+            box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.1);
+        }
+
+        .chat-input::placeholder {
+            color: var(--text-light);
+        }
+
+        .send-button {
+            padding: 14px 28px;
+            background: var(--primary-gradient);
+            color: white;
+            border: none;
+            border-radius: 24px;
+            font-size: 0.9375rem;
+            font-weight: 600;
+            cursor: pointer;
+            transition: all 0.2s ease;
+            box-shadow: var(--shadow-md);
+            min-width: 80px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            gap: 8px;
+        }
+
+        .send-button:hover:not(:disabled) {
+            transform: translateY(-2px);
+            box-shadow: var(--shadow-lg);
+        }
+
+        .send-button:active:not(:disabled) {
+            transform: translateY(0);
+        }
+
+        .send-button:disabled {
+            opacity: 0.6;
+            cursor: not-allowed;
+        }
+
+        .send-button .spinner {
+            width: 16px;
+            height: 16px;
+            border: 2px solid rgba(255, 255, 255, 0.3);
+            border-top-color: white;
+            border-radius: 50%;
+            animation: spin 0.8s linear infinite;
+        }
+
+        @keyframes spin {
+            to {
+                transform: rotate(360deg);
+            }
+        }
+
+        .welcome-message {
+            text-align: center;
+            padding: 40px 20px;
+            color: var(--text-secondary);
+        }
+
+        .welcome-message h2 {
+            font-size: 1.5rem;
+            color: var(--text-primary);
+            margin-bottom: 12px;
+            font-weight: 600;
+        }
+
+        .welcome-message p {
+            font-size: 1rem;
+            line-height: 1.6;
+        }
+
+        /* Mobile Responsive */
+        @media (max-width: 768px) {
+            body {
+                padding: 0;
+            }
+
+            .chat-container {
+                height: 100vh;
+                max-height: 100vh;
+                border-radius: 0;
+            }
+
+            .chat-header {
+                padding: 16px;
+                flex-direction: column;
+                align-items: flex-start;
+                gap: 12px;
+            }
+
+            .header-right {
+                width: 100%;
+                justify-content: space-between;
+            }
+
+            .user-info {
+                flex: 1;
+            }
+
+            .chat-header h1 {
+                font-size: 1.25rem;
+            }
+
+            .chat-messages {
+                padding: 16px;
+            }
+
+            .message-bubble {
+                max-width: 85%;
+                font-size: 0.875rem;
+                padding: 12px 16px;
+            }
+
+            .chat-input-container {
+                padding: 16px;
+            }
+
+            .send-button {
+                padding: 12px 20px;
+                min-width: 70px;
+            }
+        }
+    </style>
+</head>
+<body>
+    <div class="chat-container">
+        <div class="chat-header">
+            <div class="header-left">
+                <h1>Your AI Calendar Assistant</h1>
+                <div class="subtitle">Manage your schedule with AI</div>
+            </div>
+            <div class="header-right">
+                {% if user_email %}
+                <div class="user-info">
+                    <div class="user-avatar">
+                        {{ user_name|first|upper }}
+                    </div>
+                    <div class="user-details">
+                        <div class="user-name">{{ user_name }}</div>
+                        <div class="user-email">{{ user_email }}</div>
+                    </div>
+                </div>
+                {% else %}
+                <div class="user-info">
+                    <div class="user-avatar">?</div>
+                    <div class="user-details">
+                        <div class="user-name">Guest Mode</div>
+                        <div class="user-email">Phase 5: Auth pending</div>
+                    </div>
+                </div>
+                {% endif %}
+                <div class="status-indicator" title="Online"></div>
+            </div>
+        </div>
+
+        <div class="chat-messages" id="chatMessages">
+            <div class="welcome-message">
+                <h2>👋 Welcome back!</h2>
+                <p>I'm your AI calendar assistant. Ask me about your schedule, meetings, or availability.<br>Try: "How many meetings do I have today?" or "What's on my calendar tomorrow?"</p>
+            </div>
+        </div>
+
+        <div class="chat-input-container">
+            <div class="chat-input-wrapper">
+                <textarea 
+                    id="chatInput" 
+                    class="chat-input" 
+                    placeholder="Ask about your calendar..."
+                    rows="1"
+                ></textarea>
+            </div>
+            <button id="sendButton" class="send-button">
+                <span id="sendButtonText">Send</span>
+                <span id="sendButtonSpinner" class="spinner" style="display: none;"></span>
+            </button>
+        </div>
+    </div>
+
+    <script>
+        class BossChat {
+            constructor(apiEndpoint, authToken = null) {
+                this.apiEndpoint = apiEndpoint;
+                this.authToken = authToken;
+                this.conversationId = null;
+                this.messagesContainer = document.getElementById('chatMessages');
+                this.input = document.getElementById('chatInput');
+                this.sendButton = document.getElementById('sendButton');
+                this.sendButtonText = document.getElementById('sendButtonText');
+                this.sendButtonSpinner = document.getElementById('sendButtonSpinner');
+                this.isLoading = false;
+
+                this.initializeEventListeners();
+                this.loadConversationId();
+            }
+
+            initializeEventListeners() {
+                this.sendButton.addEventListener('click', () => this.handleSend());
+                this.input.addEventListener('keydown', (e) => {
+                    if (e.key === 'Enter' && !e.shiftKey) {
+                        e.preventDefault();
+                        this.handleSend();
+                    }
+                });
+
+                // Auto-resize textarea
+                this.input.addEventListener('input', () => {
+                    this.input.style.height = 'auto';
+                    this.input.style.height = Math.min(this.input.scrollHeight, 120) + 'px';
+                });
+            }
+
+            loadConversationId() {
+                const saved = sessionStorage.getItem('boss_conversation_id');
+                if (saved) {
+                    this.conversationId = saved;
+                }
+            }
+
+            saveConversationId(id) {
+                if (id) {
+                    this.conversationId = id;
+                    sessionStorage.setItem('boss_conversation_id', id);
+                }
+            }
+
+            async handleSend() {
+                const message = this.input.value.trim();
+                if (!message || this.isLoading) return;
+
+                // Remove welcome message if present
+                const welcomeMsg = this.messagesContainer.querySelector('.welcome-message');
+                if (welcomeMsg) {
+                    welcomeMsg.remove();
+                }
+
+                // Display user message
+                this.displayMessage('user', message);
+                this.input.value = '';
+                this.input.style.height = 'auto';
+
+                // Show typing indicator
+                this.showTypingIndicator();
+
+                // Disable input
+                this.setLoading(true);
+
+                try {
+                    const response = await this.sendMessage(message);
+                    this.hideTypingIndicator();
+                    
+                    // Display main response
+                    this.displayMessage('assistant', response.response || response.message || 'I received your message.');
+
+                    // Display tool results if available
+                    if (response.tool_results && Object.keys(response.tool_results).length > 0) {
+                        this.displayToolResults(response.tool_results);
+                    }
+
+                    // Update conversation ID
+                    if (response.conversation_id) {
+                        this.saveConversationId(response.conversation_id);
+                    }
+
+                } catch (error) {
+                    this.hideTypingIndicator();
+                    const errorMsg = error.message || 'Failed to send message. Please try again.';
+                    
+                    // Handle 401 Unauthorized
+                    if (error.status === 401 || errorMsg.includes('401') || errorMsg.includes('Unauthorized')) {
+                        this.showError('Authentication required. Please log in to use boss chat.');
+                        // Clear invalid token and redirect to login
+                        localStorage.removeItem('access_token');
+                        localStorage.removeItem('refresh_token');
+                        setTimeout(() => {
+                            window.location.href = '/login/?next=' + encodeURIComponent(window.location.pathname);
+                        }, 2000);
+                    } else {
+                        this.showError(errorMsg);
+                    }
+                } finally {
+                    this.setLoading(false);
+                }
+            }
+
+            async sendMessage(message) {
+                const payload = {
+                    message: message
+                };
+
+                if (this.conversationId) {
+                    payload.conversation_id = this.conversationId;
+                }
+
+                const headers = {
+                    'Content-Type': 'application/json',
+                    'X-CSRFToken': this.getCsrfToken()
+                };
+
+                // Get authentication token from localStorage or passed token
+                const token = this.authToken || localStorage.getItem('access_token');
+                if (token) {
+                    headers['Authorization'] = `Bearer ${token}`;
+                }
+
+                const response = await fetch(this.apiEndpoint, {
+                    method: 'POST',
+                    headers: headers,
+                    body: JSON.stringify(payload)
+                });
+
+                if (!response.ok) {
+                    const errorData = await response.json().catch(() => ({}));
+                    const error = new Error(errorData.error || errorData.message || `HTTP ${response.status}`);
+                    error.status = response.status;
+                    throw error;
+                }
+
+                return await response.json();
+            }
+
+            getCsrfToken() {
+                // Try to get from hidden input (created by {% csrf_token %})
+                const csrfInput = document.querySelector('input[name="csrfmiddlewaretoken"]');
+                if (csrfInput && csrfInput.value) {
+                    return csrfInput.value;
+                }
+                
+                // Fallback to cookie
+                const cookies = document.cookie.split(';');
+                for (let cookie of cookies) {
+                    const [name, value] = cookie.trim().split('=');
+                    if (name === 'csrftoken') {
+                        return value;
+                    }
+                }
+                return '';
+            }
+
+            displayMessage(role, content) {
+                const messageDiv = document.createElement('div');
+                messageDiv.className = `message ${role}`;
+
+                const bubble = document.createElement('div');
+                bubble.className = 'message-bubble';
+
+                // Format message content
+                const formattedContent = this.formatMessage(content);
+                bubble.innerHTML = formattedContent;
+
+                messageDiv.appendChild(bubble);
+                this.messagesContainer.appendChild(messageDiv);
+                this.scrollToBottom();
+            }
+
+            formatMessage(content) {
+                // Convert line breaks to <br>
+                let formatted = content.replace(/\n/g, '<br>');
+
+                // Convert **bold** to <strong>
+                formatted = formatted.replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>');
+
+                // Convert *italic* to <em>
+                formatted = formatted.replace(/\*(.*?)\*/g, '<em>$1</em>');
+
+                // Convert `code` to <code>
+                formatted = formatted.replace(/`([^`]+)`/g, '<code>$1</code>');
+
+                // Wrap in paragraphs if multiple lines
+                if (formatted.includes('<br>')) {
+                    const paragraphs = formatted.split('<br><br>');
+                    formatted = paragraphs.map(p => `<p>${p.replace(/<br>/g, '')}</p>`).join('');
+                } else {
+                    formatted = `<p>${formatted}</p>`;
+                }
+
+                return formatted;
+            }
+
+            displayToolResults(toolResults) {
+                // Create a container for tool results
+                const resultsDiv = document.createElement('div');
+                resultsDiv.className = 'message assistant';
+                
+                const bubble = document.createElement('div');
+                bubble.className = 'message-bubble';
+                
+                const toolResultsContainer = document.createElement('div');
+                toolResultsContainer.className = 'tool-results';
+
+                // Process each tool result
+                for (const [toolName, result] of Object.entries(toolResults)) {
+                    if (!result || !result.success) continue;
+
+                    // Handle calendar list results
+                    if (toolName.includes('calendar') && result.events) {
+                        const title = document.createElement('div');
+                        title.className = 'tool-results-title';
+                        title.textContent = '📅 Calendar Events';
+                        toolResultsContainer.appendChild(title);
+
+                        if (result.events.length === 0) {
+                            const emptyMsg = document.createElement('p');
+                            emptyMsg.textContent = 'No events found.';
+                            emptyMsg.style.color = 'var(--text-secondary)';
+                            toolResultsContainer.appendChild(emptyMsg);
+                        } else {
+                            const list = document.createElement('ul');
+                            list.className = 'meeting-list';
+                            
+                            result.events.forEach(event => {
+                                const item = document.createElement('li');
+                                item.className = 'meeting-item';
+                                
+                                const eventTitle = document.createElement('div');
+                                eventTitle.className = 'meeting-title';
+                                eventTitle.textContent = event.title || event.summary || 'Untitled Event';
+                                
+                                const eventTime = document.createElement('div');
+                                eventTime.className = 'meeting-time';
+                                
+                                // Format time
+                                if (event.start_time) {
+                                    const startDate = new Date(event.start_time);
+                                    const endDate = event.end_time ? new Date(event.end_time) : null;
+                                    
+                                    const timeStr = startDate.toLocaleTimeString('en-US', {
+                                        hour: 'numeric',
+                                        minute: '2-digit',
+                                        hour12: true
+                                    });
+                                    
+                                    if (endDate) {
+                                        const endTimeStr = endDate.toLocaleTimeString('en-US', {
+                                            hour: 'numeric',
+                                            minute: '2-digit',
+                                            hour12: true
+                                        });
+                                        eventTime.textContent = `${timeStr} - ${endTimeStr}`;
+                                    } else {
+                                        eventTime.textContent = timeStr;
+                                    }
+                                } else {
+                                    eventTime.textContent = 'Time not specified';
+                                }
+                                
+                                item.appendChild(eventTitle);
+                                item.appendChild(eventTime);
+                                list.appendChild(item);
+                            });
+                            
+                            toolResultsContainer.appendChild(list);
+                        }
+                    }
+                    
+                    // Handle availability results
+                    if (toolName.includes('availability') && result.available_slots) {
+                        const title = document.createElement('div');
+                        title.className = 'tool-results-title';
+                        title.textContent = '⏰ Available Time Slots';
+                        toolResultsContainer.appendChild(title);
+                        
+                        const availabilityList = document.createElement('div');
+                        availabilityList.className = 'availability-list';
+                        
+                        result.available_slots.forEach(slot => {
+                            const badge = document.createElement('div');
+                            badge.className = `availability-badge ${slot.available ? '' : 'unavailable'}`;
+                            badge.textContent = slot.formatted_time || slot.time || 'Unknown time';
+                            availabilityList.appendChild(badge);
+                        });
+                        
+                        toolResultsContainer.appendChild(availabilityList);
+                    }
+                }
+                
+                if (toolResultsContainer.children.length > 0) {
+                    bubble.appendChild(toolResultsContainer);
+                    resultsDiv.appendChild(bubble);
+                    this.messagesContainer.appendChild(resultsDiv);
+                    this.scrollToBottom();
+                }
+            }
+
+            showTypingIndicator() {
+                const indicator = document.createElement('div');
+                indicator.className = 'message assistant';
+                indicator.id = 'typingIndicator';
+                indicator.innerHTML = `
+                    <div class="typing-indicator">
+                        <div class="typing-dot"></div>
+                        <div class="typing-dot"></div>
+                        <div class="typing-dot"></div>
+                    </div>
+                `;
+                this.messagesContainer.appendChild(indicator);
+                this.scrollToBottom();
+            }
+
+            hideTypingIndicator() {
+                const indicator = document.getElementById('typingIndicator');
+                if (indicator) {
+                    indicator.remove();
+                }
+            }
+
+            showError(message) {
+                const errorDiv = document.createElement('div');
+                errorDiv.className = 'error-message';
+                errorDiv.textContent = message;
+                this.messagesContainer.appendChild(errorDiv);
+                this.scrollToBottom();
+
+                // Remove error after 5 seconds
+                setTimeout(() => {
+                    errorDiv.remove();
+                }, 5000);
+            }
+
+            setLoading(loading) {
+                this.isLoading = loading;
+                this.input.disabled = loading;
+                this.sendButton.disabled = loading;
+
+                if (loading) {
+                    this.sendButtonText.style.display = 'none';
+                    this.sendButtonSpinner.style.display = 'block';
+                } else {
+                    this.sendButtonText.style.display = 'inline';
+                    this.sendButtonSpinner.style.display = 'none';
+                }
+            }
+
+            scrollToBottom() {
+                setTimeout(() => {
+                    this.messagesContainer.scrollTop = this.messagesContainer.scrollHeight;
+                }, 100);
+            }
+        }
+
+        // Initialize chat when page loads
+        document.addEventListener('DOMContentLoaded', () => {
+            // Check for token in URL (from login redirect) or localStorage
+            const urlParams = new URLSearchParams(window.location.search);
+            const urlToken = urlParams.get('token');
+            const storedToken = localStorage.getItem('access_token');
+            
+            // If token in URL, store it and clean URL
+            if (urlToken) {
+                localStorage.setItem('access_token', urlToken);
+                // Clean URL by removing token parameter
+                const cleanUrl = window.location.pathname;
+                window.history.replaceState({}, document.title, cleanUrl);
+            }
+            
+            // Check if we have a token
+            const authToken = urlToken || storedToken || {% if auth_token %}'{{ auth_token }}'{% else %}null{% endif %};
+            
+            // If no token, redirect to login
+            if (!authToken) {
+                const loginUrl = '/login/?next=' + encodeURIComponent(window.location.pathname);
+                window.location.href = loginUrl;
+                return;
+            }
+            
+            const apiEndpoint = '{{ api_endpoint }}';
+            window.bossChat = new BossChat(apiEndpoint, authToken);
+        });
+    </script>
+</body>
+</html>

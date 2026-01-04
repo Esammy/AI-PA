@@ -1,0 +1,719 @@
+{% extends 'public/base.html' %}
+{% load static %}
+
+{% block title %}API Docs - AI-PA{% endblock %}
+
+{% block public_content %}
+<section class="api-docs">
+  <div class="api-docs-header">
+    <h1 class="api-docs-title">AI-PA API Documentation</h1>
+    <p class="api-docs-subtitle">
+      REST API for multi-tenant AI assistant, calendar, and meeting minutes.
+      All endpoints are prefixed with <code>/api/v1/</code>.
+    </p>
+  </div>
+
+  <div class="api-docs-layout">
+    <!-- Left: Endpoint Navigation -->
+    <nav class="api-docs-nav" aria-label="API endpoints">
+      <h2 class="nav-heading">Endpoints</h2>
+      <ul class="nav-list">
+        <li class="nav-section">Auth</li>
+        <li><button type="button" class="nav-link" data-endpoint="auth-signin">POST /auth/signin/</button></li>
+        <li><button type="button" class="nav-link" data-endpoint="auth-signup">POST /auth/signup/</button></li>
+        <li><button type="button" class="nav-link" data-endpoint="auth-user">GET /auth/user/</button></li>
+
+        <li class="nav-section">Chat</li>
+        <li><button type="button" class="nav-link" data-endpoint="chat-public">POST /agents/chat/public/</button></li>
+        <li><button type="button" class="nav-link" data-endpoint="chat-boss">POST /agents/chat/boss/</button></li>
+
+        <li class="nav-section">Tenancy</li>
+        <li><button type="button" class="nav-link" data-endpoint="slug-check">GET /tenancy/slug-availability/</button></li>
+        <li><button type="button" class="nav-link" data-endpoint="agent-config">GET /agent-config/</button></li>
+
+        <li class="nav-section">Services</li>
+        <li><button type="button" class="nav-link" data-endpoint="service-status">GET /services/status/</button></li>
+
+        <li class="nav-section">Meeting Minutes</li>
+        <li><button type="button" class="nav-link" data-endpoint="minutes-list">GET /minutes/minutes/</button></li>
+        <li><button type="button" class="nav-link" data-endpoint="recordings-start">POST /minutes/recordings/start/</button></li>
+      </ul>
+    </nav>
+
+    <!-- Center: Endpoint Documentation -->
+    <main class="api-docs-main" id="main-content">
+      <article class="endpoint-doc" id="endpoint-doc">
+        <header class="endpoint-header">
+          <span class="method-badge method-get" id="endpoint-method">GET</span>
+          <code class="endpoint-path" id="endpoint-path">/auth-status/</code>
+        </header>
+        <p class="endpoint-description" id="endpoint-description">
+          Select an endpoint from the left to view details.
+        </p>
+
+        <section class="endpoint-section">
+          <h3>Authentication</h3>
+          <p id="endpoint-auth">None (public)</p>
+        </section>
+
+        <section class="endpoint-section">
+          <h3>Request</h3>
+          <table class="endpoint-table" id="endpoint-request-table" aria-label="Request parameters">
+            <thead>
+              <tr>
+                <th>Field</th>
+                <th>Type</th>
+                <th>Required</th>
+                <th>Description</th>
+              </tr>
+            </thead>
+            <tbody id="endpoint-request-body">
+              <tr><td colspan="4" class="empty-row">No request body.</td></tr>
+            </tbody>
+          </table>
+        </section>
+
+        <section class="endpoint-section">
+          <h3>Response</h3>
+          <pre class="endpoint-response" id="endpoint-response"></pre>
+        </section>
+
+        <section class="endpoint-section">
+          <h3>Error Codes</h3>
+          <ul id="endpoint-errors">
+            <li>400 – Bad Request</li>
+            <li>401 – Unauthorized</li>
+            <li>404 – Not Found</li>
+          </ul>
+        </section>
+      </article>
+    </main>
+
+    <!-- Right: Code Examples & Explorer -->
+    <aside class="api-docs-aside" aria-label="Code examples and API explorer">
+      <div class="code-examples">
+        <div class="code-tabs" role="tablist">
+          <button type="button" class="code-tab code-tab-active" data-lang="curl" aria-selected="true">cURL</button>
+          <button type="button" class="code-tab" data-lang="js" aria-selected="false">JavaScript</button>
+          <button type="button" class="code-tab" data-lang="python" aria-selected="false">Python</button>
+        </div>
+        <pre class="code-block" id="code-block" aria-label="Code example"></pre>
+      </div>
+
+      <div class="api-explorer">
+        <h2 class="explorer-title">Try it out</h2>
+        <p class="explorer-hint">
+          This is a simple API explorer for local development. Some endpoints may require a valid JWT.
+        </p>
+        <form id="explorerForm" class="explorer-form">
+          <label class="form-label" for="explorerPath">Endpoint</label>
+          <input id="explorerPath" class="form-input" type="text" value="/api/v1/auth-status/" />
+
+          <label class="form-label" for="explorerMethod">Method</label>
+          <select id="explorerMethod" class="form-select">
+            <option value="GET">GET</option>
+            <option value="POST">POST</option>
+          </select>
+
+          <label class="form-label" for="explorerBody">Request Body (JSON)</label>
+          <textarea id="explorerBody" class="form-textarea" rows="5" placeholder="{ }"></textarea>
+
+          <button type="submit" class="btn btn-primary btn-md explorer-submit">
+            Send Request
+          </button>
+        </form>
+
+        <div class="explorer-response">
+          <h3 class="explorer-response-title">Response</h3>
+          <pre id="explorerResponse" class="explorer-response-body" aria-label="API response"></pre>
+        </div>
+      </div>
+    </aside>
+  </div>
+</section>
+
+<style>
+.api-docs {
+  max-width: 1200px;
+  margin: 0 auto;
+  padding: var(--spacing-10) var(--spacing-4) var(--spacing-16);
+}
+
+.api-docs-header {
+  margin-bottom: var(--spacing-8);
+}
+
+.api-docs-title {
+  font-size: var(--heading-h1-size);
+  margin-bottom: var(--spacing-2);
+}
+
+.api-docs-subtitle {
+  font-size: var(--font-size-base);
+  color: var(--color-text-secondary);
+}
+
+.api-docs-layout {
+  display: grid;
+  grid-template-columns: 260px minmax(0, 1.8fr) minmax(0, 1.2fr);
+  gap: var(--spacing-6);
+  align-items: flex-start;
+}
+
+.api-docs-nav {
+  position: sticky;
+  top: calc(var(--topbar-height, 64px) + var(--spacing-4));
+  align-self: flex-start;
+  padding: var(--spacing-4);
+  background: var(--color-bg-primary);
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--color-border);
+}
+
+.nav-heading {
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-semibold);
+  margin-bottom: var(--spacing-3);
+}
+
+.nav-list {
+  list-style: none;
+}
+
+.nav-section {
+  margin-top: var(--spacing-3);
+  margin-bottom: var(--spacing-1);
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-semibold);
+  text-transform: uppercase;
+  color: var(--color-text-secondary);
+}
+
+.nav-link {
+  width: 100%;
+  text-align: left;
+  padding: var(--spacing-2) var(--spacing-2);
+  border-radius: var(--radius-md);
+  font-size: var(--font-size-sm);
+  color: var(--color-text-secondary);
+}
+
+.nav-link:hover,
+.nav-link.nav-link-active {
+  background: var(--color-primary-light);
+  color: var(--color-primary);
+}
+
+.api-docs-main {
+  background: var(--color-bg-primary);
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--color-border);
+  padding: var(--spacing-6);
+}
+
+.endpoint-header {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-3);
+  margin-bottom: var(--spacing-3);
+}
+
+.method-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 52px;
+  padding: var(--spacing-1) var(--spacing-2);
+  border-radius: var(--radius-full);
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-semibold);
+  text-transform: uppercase;
+}
+
+.method-get {
+  background: #ecfdf3;
+  color: #15803d;
+}
+
+.method-post {
+  background: #eff6ff;
+  color: #1d4ed8;
+}
+
+.endpoint-path {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', 'Courier New', monospace;
+  font-size: var(--font-size-sm);
+  padding: var(--spacing-1) var(--spacing-2);
+  border-radius: var(--radius-md);
+  background: var(--color-bg-secondary);
+}
+
+.endpoint-description {
+  font-size: var(--font-size-sm);
+  color: var(--color-text-secondary);
+  margin-bottom: var(--spacing-5);
+}
+
+.endpoint-section {
+  margin-bottom: var(--spacing-5);
+}
+
+.endpoint-section h3 {
+  font-size: var(--font-size-sm);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--color-text-secondary);
+  margin-bottom: var(--spacing-2);
+}
+
+.endpoint-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--font-size-sm);
+}
+
+.endpoint-table th,
+.endpoint-table td {
+  border: 1px solid var(--color-border);
+  padding: var(--spacing-2);
+  text-align: left;
+}
+
+.endpoint-table th {
+  background: var(--color-bg-secondary);
+  font-weight: var(--font-weight-semibold);
+}
+
+.endpoint-table .empty-row {
+  text-align: center;
+  color: var(--color-text-secondary);
+}
+
+.endpoint-response {
+  background: var(--color-bg-secondary);
+  border-radius: var(--radius-md);
+  padding: var(--spacing-3);
+  font-size: var(--font-size-xs);
+  max-height: 260px;
+  overflow: auto;
+}
+
+.api-docs-aside {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-4);
+}
+
+.code-examples {
+  background: var(--color-bg-primary);
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--color-border);
+  overflow: hidden;
+}
+
+.code-tabs {
+  display: flex;
+  border-bottom: 1px solid var(--color-border);
+}
+
+.code-tab {
+  flex: 1;
+  padding: var(--spacing-2) var(--spacing-3);
+  font-size: var(--font-size-xs);
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+}
+
+.code-tab-active {
+  border-bottom: 2px solid var(--color-primary);
+  color: var(--color-primary);
+}
+
+.code-block {
+  padding: var(--spacing-4);
+  background: var(--color-bg-secondary);
+  font-size: var(--font-size-xs);
+  max-height: 260px;
+  overflow: auto;
+}
+
+.api-explorer {
+  background: var(--color-bg-primary);
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--color-border);
+  padding: var(--spacing-4);
+}
+
+.explorer-title {
+  font-size: var(--font-size-base);
+  margin-bottom: var(--spacing-2);
+}
+
+.explorer-hint {
+  font-size: var(--font-size-xs);
+  color: var(--color-text-secondary);
+  margin-bottom: var(--spacing-4);
+}
+
+.explorer-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-3);
+  margin-bottom: var(--spacing-4);
+}
+
+.explorer-response-title {
+  font-size: var(--font-size-sm);
+  margin-bottom: var(--spacing-2);
+}
+
+.explorer-response-body {
+  background: var(--color-bg-secondary);
+  border-radius: var(--radius-md);
+  padding: var(--spacing-3);
+  font-size: var(--font-size-xs);
+  max-height: 260px;
+  overflow: auto;
+}
+
+@media (max-width: 1024px) {
+  .api-docs-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .api-docs-nav {
+    position: static;
+    order: -1;
+  }
+}
+</style>
+
+<script>
+document.addEventListener('DOMContentLoaded', function() {
+  const endpointData = {
+    'auth-signin': {
+      method: 'POST',
+      path: '/api/v1/auth/signin/',
+      description: 'Sign in a user with email and password.',
+      auth: 'None (returns JWT)',
+      request: [
+        { field: 'email', type: 'string', required: true, description: 'User email address' },
+        { field: 'password', type: 'string', required: true, description: 'User password' }
+      ],
+      response: {
+        access_token: 'string',
+        refresh_token: 'string',
+        token_type: 'bearer',
+        expires_at: 1700000000,
+        user: '{...}'
+      }
+    },
+    'auth-signup': {
+      method: 'POST',
+      path: '/api/v1/auth/signup/',
+      description: 'Create a new user and tenant.',
+      auth: 'None',
+      request: [
+        { field: 'email', type: 'string', required: true, description: 'User email address' },
+        { field: 'password', type: 'string', required: true, description: 'User password' },
+        { field: 'metadata', type: 'object', required: false, description: 'Additional user metadata' }
+      ],
+      response: {
+        user: '{...}',
+        session: '{...}',
+        tenant_id: 'uuid',
+        tenant_slug: 'string',
+        booking_url: 'string',
+        boss_url: 'string'
+      }
+    },
+    'auth-user': {
+      method: 'GET',
+      path: '/api/v1/auth/user/',
+      description: 'Get or update the current authenticated Supabase user.',
+      auth: 'Required (Bearer JWT)',
+      request: [],
+      response: {
+        user: '{...}'
+      }
+    },
+    'chat-public': {
+      method: 'POST',
+      path: '/api/v1/agents/chat/public/',
+      description: 'Public booking assistant chat endpoint.',
+      auth: 'Optional (rate limited)',
+      request: [
+        { field: 'message', type: 'string', required: true, description: 'User message' },
+        { field: 'conversation_id', type: 'string', required: false, description: 'Existing conversation id' }
+      ],
+      response: {
+        success: true,
+        response: 'string',
+        tool_results: '[...]'
+      }
+    },
+    'chat-boss': {
+      method: 'POST',
+      path: '/api/v1/agents/chat/boss/',
+      description: 'Boss assistant chat endpoint with full calendar access.',
+      auth: 'Required (Bearer JWT)',
+      request: [
+        { field: 'message', type: 'string', required: true, description: 'User message' },
+        { field: 'conversation_id', type: 'string', required: false, description: 'Existing conversation id' }
+      ],
+      response: {
+        success: true,
+        response: 'string',
+        tool_results: '[...]'
+      }
+    },
+    'slug-check': {
+      method: 'GET',
+      path: '/api/v1/tenancy/slug-availability/',
+      description: 'Check if a tenant slug/subdomain is available.',
+      auth: 'None',
+      request: [
+        { field: 'slug', type: 'string', required: true, description: 'Desired slug (query param)' }
+      ],
+      response: {
+        slug: 'string',
+        available: true,
+        domain: 'string',
+        message: 'string'
+      }
+    },
+    'agent-config': {
+      method: 'GET',
+      path: '/api/v1/agent-config/',
+      description: 'Get agent configuration for the current tenant.',
+      auth: 'Required (Bearer JWT)',
+      request: [],
+      response: {
+        configs: '[...]'
+      }
+    },
+    'service-status': {
+      method: 'GET',
+      path: '/api/v1/services/status/',
+      description: 'Get status of all service connections for the tenant.',
+      auth: 'Required (Bearer JWT)',
+      request: [],
+      response: {
+        calendar: '{...}',
+        email: '{...}'
+      }
+    },
+    'minutes-list': {
+      method: 'GET',
+      path: '/api/v1/minutes/minutes/',
+      description: 'List all meeting minutes for the tenant.',
+      auth: 'Required (Bearer JWT)',
+      request: [],
+      response: {
+        success: true,
+        count: 0,
+        minutes: '[...]'
+      }
+    },
+    'recordings-start': {
+      method: 'POST',
+      path: '/api/v1/minutes/recordings/start/',
+      description: 'Start a new recording session.',
+      auth: 'Required (Bearer JWT)',
+      request: [
+        { field: 'calendar_event_id', type: 'string', required: false, description: 'Optional calendar event id' }
+      ],
+      response: {
+        success: true,
+        recording_id: 'uuid',
+        status: 'recording'
+      }
+    }
+  };
+
+  const navLinks = document.querySelectorAll('.nav-link[data-endpoint]');
+  const methodEl = document.getElementById('endpoint-method');
+  const pathEl = document.getElementById('endpoint-path');
+  const descEl = document.getElementById('endpoint-description');
+  const authEl = document.getElementById('endpoint-auth');
+  const reqBodyEl = document.getElementById('endpoint-request-body');
+  const respEl = document.getElementById('endpoint-response');
+  const codeBlock = document.getElementById('code-block');
+  const codeTabs = document.querySelectorAll('.code-tab');
+
+  function updateEndpoint(key) {
+    const data = endpointData[key];
+    if (!data) return;
+
+    // Update active nav link
+    navLinks.forEach(link => {
+      link.classList.toggle('nav-link-active', link.dataset.endpoint === key);
+    });
+
+    // Method + path
+    methodEl.textContent = data.method;
+    methodEl.classList.toggle('method-get', data.method === 'GET');
+    methodEl.classList.toggle('method-post', data.method === 'POST');
+    pathEl.textContent = data.path;
+    descEl.textContent = data.description;
+    authEl.textContent = data.auth;
+
+    // Request table
+    reqBodyEl.innerHTML = '';
+    if (!data.request || data.request.length === 0) {
+      const row = document.createElement('tr');
+      const cell = document.createElement('td');
+      cell.colSpan = 4;
+      cell.textContent = 'No request body.';
+      cell.className = 'empty-row';
+      row.appendChild(cell);
+      reqBodyEl.appendChild(row);
+    } else {
+      data.request.forEach(item => {
+        const row = document.createElement('tr');
+        row.innerHTML = `
+          <td>${item.field}</td>
+          <td>${item.type}</td>
+          <td>${item.required ? 'Yes' : 'No'}</td>
+          <td>${item.description || ''}</td>
+        `;
+        reqBodyEl.appendChild(row);
+      });
+    }
+
+    // Response JSON
+    respEl.textContent = JSON.stringify(data.response, null, 2);
+
+    // Update code examples
+    updateCodeExamples(data);
+  }
+
+  function updateCodeExamples(data) {
+    const base = window.location.origin || 'http://localhost:8000';
+    const url = `${base}${data.path}`;
+    const method = data.method;
+
+    const bodyExample = (data.request && data.request.length)
+      ? JSON.stringify(
+          data.request.reduce((acc, item) => {
+            acc[item.field] = item.type === 'string' ? '<value>' : {};
+            return acc;
+          }, {}),
+          null,
+          2
+        )
+      : null;
+
+    const curl = [
+      `curl -X ${method} \\`,
+      `  "${url}" \\`,
+      `  -H "Content-Type: application/json" \\`,
+      `  -H "Authorization: Bearer <ACCESS_TOKEN>"` +
+        (bodyExample ? ` \\\n  -d '${bodyExample.replace(/\n/g, '\\n')}'` : '')
+    ].join('\n');
+
+    const js = [
+      `fetch("${url}", {`,
+      `  method: "${method}",`,
+      `  headers: {`,
+      `    "Content-Type": "application/json",`,
+      `    "Authorization": "Bearer <ACCESS_TOKEN>"`,
+      `  }${bodyExample ? `,\n  body: JSON.stringify(${bodyExample.replace(/\n/g, '\n  ')})` : ''}`,
+      `}).then(res => res.json()).then(console.log);`
+    ].join('\n');
+
+    const py = [
+      `import requests`,
+      ``,
+      `url = "${url}"`,
+      `headers = {`,
+      `    "Content-Type": "application/json",`,
+      `    "Authorization": "Bearer <ACCESS_TOKEN>",`,
+      `}`,
+      bodyExample ? `data = ${bodyExample}\n` : '',
+      `response = requests.${method.toLowerCase()}(url, headers=headers${bodyExample ? ', json=data' : ''})`,
+      `print(response.json())`
+    ].join('\n');
+
+    codeBlock.dataset.curl = curl;
+    codeBlock.dataset.js = js;
+    codeBlock.dataset.python = py;
+
+    // Default to cURL
+    codeBlock.textContent = curl;
+  }
+
+  // Nav clicks
+  navLinks.forEach(link => {
+    link.addEventListener('click', () => {
+      const key = link.dataset.endpoint;
+      updateEndpoint(key);
+    });
+  });
+
+  // Code tab switching
+  codeTabs.forEach(tab => {
+    tab.addEventListener('click', () => {
+      const lang = tab.dataset.lang;
+      codeTabs.forEach(t => t.classList.toggle('code-tab-active', t === tab));
+      if (lang === 'curl') codeBlock.textContent = codeBlock.dataset.curl || '';
+      if (lang === 'js') codeBlock.textContent = codeBlock.dataset.js || '';
+      if (lang === 'python') codeBlock.textContent = codeBlock.dataset.python || '';
+    });
+  });
+
+  // Simple API explorer
+  const explorerForm = document.getElementById('explorerForm');
+  const explorerPath = document.getElementById('explorerPath');
+  const explorerMethod = document.getElementById('explorerMethod');
+  const explorerBody = document.getElementById('explorerBody');
+  const explorerResponse = document.getElementById('explorerResponse');
+
+  if (explorerForm) {
+    explorerForm.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const path = explorerPath.value || '/api/v1/auth-status/';
+      const method = explorerMethod.value || 'GET';
+      let body = null;
+
+      if (explorerBody.value.trim()) {
+        try {
+          body = JSON.parse(explorerBody.value);
+        } catch (err) {
+          explorerResponse.textContent = 'Invalid JSON in request body.';
+          return;
+        }
+      }
+
+      try {
+        const res = await fetch(path, {
+          method,
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': localStorage.getItem('access_token')
+              ? `Bearer ${localStorage.getItem('access_token')}`
+              : ''
+          },
+          body: body && method !== 'GET' ? JSON.stringify(body) : undefined
+        });
+        const text = await res.text();
+        try {
+          const json = JSON.parse(text);
+          explorerResponse.textContent = JSON.stringify(json, null, 2);
+        } catch {
+          explorerResponse.textContent = text;
+        }
+      } catch (err) {
+        explorerResponse.textContent = `Request failed: ${err.message || err}`;
+      }
+    });
+  }
+
+  // Load a default endpoint
+  updateEndpoint('auth-signin');
+});
+</script>
+
+{% endblock %}
+
+

@@ -3,11 +3,38 @@ from dataclasses import dataclass
 
 from rest_framework import serializers
 
+from django.conf import settings
+
+from tenancy.models import Tenant
+
 
 class SignUpSerializer(serializers.Serializer):
     email = serializers.EmailField()
     password = serializers.CharField(write_only=True, min_length=6)
+    full_name = serializers.CharField(required=False, allow_blank=True, max_length=255)
+    company_name = serializers.CharField(required=False, allow_blank=True, max_length=255)
+    desired_slug = serializers.CharField(
+        required=False,
+        allow_blank=True,
+        max_length=Tenant.MAX_SLUG_LENGTH,
+    )
     metadata = serializers.DictField(required=False)
+
+    def validate_desired_slug(self, value: str) -> str:
+        if not value:
+            return ''
+
+        sanitized = Tenant.sanitize_slug(value)
+        if not sanitized:
+            raise serializers.ValidationError(
+                'Slug must contain lowercase letters, numbers, or single hyphens.'
+            )
+
+        reserved = set(getattr(settings, 'RESERVED_SUBDOMAINS', []))
+        if sanitized in reserved:
+            raise serializers.ValidationError('This slug is reserved. Please choose another.')
+
+        return sanitized
 
 
 class SignInSerializer(serializers.Serializer):
