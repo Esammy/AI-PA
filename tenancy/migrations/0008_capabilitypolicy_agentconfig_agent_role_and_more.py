@@ -49,11 +49,8 @@ class Migration(migrations.Migration):
             name='calendar_usage_type',
             field=models.CharField(choices=[('primary', 'Primary Calendar'), ('public_bookings', 'Public Bookings Calendar')], default='primary', help_text='How this connection is intended to be used by agents.', max_length=32),
         ),
-        migrations.AddField(
-            model_name='serviceconnection',
-            name='restricted_calendar_id',
-            field=models.CharField(blank=True, help_text='Calendar ID used for public bookings (if different from primary).', max_length=255),
-        ),
+        # Note: restricted_calendar_id is added in 0007_add_restricted_calendar_id migration
+        # Removed duplicate addition here to avoid migration conflicts
         migrations.AlterField(
             model_name='agentconfig',
             name='tenant',

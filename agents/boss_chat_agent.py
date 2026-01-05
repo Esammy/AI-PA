@@ -1,14 +1,27 @@
 """
-Boss Chat Agent - Optimized for accuracy, professionalism, and efficiency.
+Boss Chat Agent - DEPRECATED.
 
-Key Improvements:
-- Eliminated hallucination risks with stricter tool-first approach
-- Streamlined personality (professional, friendly, occasionally witty)
-- Removed redundant code and unnecessary abstractions
-- Enhanced caching and performance
-- Cleaner system prompts with better guardrails
+This agent has been replaced by the LangGraph-based workflow system with 6 specialized agents.
+See agents/langgraph/ for the new architecture.
+
+DEPRECATED: This class is kept for backward compatibility only.
+New code should use agents.langgraph.graph.create_boss_chat_graph() instead.
+
+The new architecture provides:
+- Better separation of concerns (6 specialized agents)
+- More flexible routing (LangGraph conditional edges)
+- Better error handling (error aggregation)
+- Improved observability (structured metrics)
 """
 from __future__ import annotations
+
+import warnings
+
+warnings.warn(
+    "BossChatAgent is deprecated. Use agents.langgraph.graph.create_boss_chat_graph() instead.",
+    DeprecationWarning,
+    stacklevel=2
+)
 
 import json
 import logging
@@ -20,7 +33,10 @@ from django.utils import timezone
 
 from llm.factory import LLMProviderFactory
 from tenancy.models import Conversation
-from tools import CalendarTool, EmailTool, WhatsAppTool, MeetingTool
+from tools.calendar_tool import CalendarTool
+from tools.email_tool import EmailTool
+from tools.whatsapp_tool import WhatsAppTool
+from tools.meeting_tool import MeetingTool
 from core.input_validation import validate_message, InputValidationError
 
 from .base_agent import BaseAgent

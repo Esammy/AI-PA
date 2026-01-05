@@ -1,9 +1,9 @@
 """
 Views for agent orchestration.
 
-Uses Coordinator architecture:
-- PublicChatView uses PublicCoordinator
-- BossChatView uses BossCoordinator
+Architecture:
+- PublicChatView calls PublicChatAgent directly (simplified, no coordinator)
+- BossChatView uses LangGraph workflow (6 specialized agents with orchestrator)
 """
 from rest_framework import status
 from rest_framework.response import Response
@@ -14,7 +14,6 @@ from django.views.decorators.csrf import csrf_exempt
 from django.utils.decorators import method_decorator
 import logging
 
-from .coordinators import PublicCoordinator, BossCoordinator
 from tenancy.mixins import TenantOwnerRequiredMixin
 from tenancy.models import TenantUser
 from core.authentication import SupabaseJWTAuthentication
@@ -24,14 +23,14 @@ logger = logging.getLogger(__name__)
 
 class PublicChatView(APIView):
     """
-    Public chat endpoint (constrained assistant) - NEW ARCHITECTURE.
+    Public chat endpoint (constrained assistant) - SIMPLIFIED ARCHITECTURE.
     
-    Uses PublicCoordinator for intelligent routing to PublicChatAgent.
+    Calls PublicChatAgent directly (no coordinator).
     
     POST /api/v1/agents/chat/public/ or /api/chat/public/
     Body: { "message": "...", "conversation_id": "optional-uuid" }
     
-    Flow: Request → PublicCoordinator → PublicChatAgent → Tools → Response
+    Flow: Request → PublicChatAgent → Tools → Response
     
     Note: CSRF exempted since this is a public endpoint (no authentication required).
     """
@@ -157,20 +156,24 @@ class PublicChatView(APIView):
             )
 
         try:
-            # Use PublicCoordinator for intelligent routing
-            coordinator = PublicCoordinator(tenant=tenant)
-            result = coordinator.route(
-                message=message,
-                conversation_id=conversation_id,
+            # Call PublicChatAgent directly (no coordinator)
+            from .public_chat_agent import PublicChatAgent
+            
+            agent = PublicChatAgent(
+                tenant=tenant,
+                conversation_id=conversation_id
             )
             
-            # Return coordinator result
+            result = agent.execute({
+                "message": message,
+                "contact_email": request.data.get('contact_email'),
+                "contact_name": request.data.get('contact_name'),
+            })
+            
+            # Return agent result
             return Response(
                 {
                     'success': result.get('success', False),
-                    'request_id': result.get('request_id'),
-                    'intent': result.get('intent'),
-                    'agent': result.get('agent'),
                     'response': result.get('response'),
                     'conversation_id': result.get('conversation_id'),
                     'needs_more_info': result.get('needs_more_info', False),
@@ -194,18 +197,18 @@ class PublicChatView(APIView):
 
 class BossChatView(TenantOwnerRequiredMixin, APIView):
     """
-    Boss chat endpoint (full-capability assistant) - NEW ARCHITECTURE.
+    Boss chat endpoint (full-capability assistant) - LANGGRAPH ARCHITECTURE.
     
-    Uses BossCoordinator for intelligent routing to BossChatAgent.
+    Uses LangGraph workflow with 6 specialized agents.
     
     POST /api/v1/agents/chat/boss/ or /api/chat/boss/
     Body: { "message": "...", "conversation_id": "optional-uuid" }
     
-    Flow: Request → BossCoordinator → BossChatAgent → Tools → Response
+    Flow: Request → LangGraph (orchestrator → specialized agents → responder) → Response
     
-    Phase 5: Requires authentication and tenant ownership.
+    Requires authentication and tenant ownership.
     """
-    # Phase 5: Require authentication
+    # Require authentication
     authentication_classes = [SupabaseJWTAuthentication]
     permission_classes = []  # Permission handled by TenantOwnerRequiredMixin
     
@@ -220,7 +223,7 @@ class BossChatView(TenantOwnerRequiredMixin, APIView):
         return super().dispatch(*args, **kwargs)
 
     def post(self, request):
-        """Handle boss chat message with coordinator routing."""
+        """Handle boss chat message with LangGraph workflow."""
         # Tenant and user are already validated by TenantOwnerRequiredMixin
         tenant = getattr(request, 'tenant', None)
         if not tenant:
@@ -239,26 +242,163 @@ class BossChatView(TenantOwnerRequiredMixin, APIView):
             )
 
         try:
-            # Use BossCoordinator for intelligent routing
-            coordinator = BossCoordinator(tenant=tenant)
-            result = coordinator.route(
-                message=message,
+            # Import LangGraph components
+            from .langgraph.graph import create_boss_chat_graph
+            from .langgraph.state import initialize_state
+            
+            # Initialize state from user message and conversation
+            initial_state = initialize_state(
+                user_message=message,
                 conversation_id=conversation_id,
+                tenant=tenant,
             )
             
-            # Return coordinator result
-            return Response(
-                {
-                    'success': result.get('success', False),
-                    'request_id': result.get('request_id'),
-                    'intent': result.get('intent'),
-                    'agent': result.get('agent'),
-                    'response': result.get('response'),
-                    'conversation_id': result.get('conversation_id'),
-                    'tool_results': result.get('agent_results', {}),
-                    'error': result.get('error'),
+            # Create and run LangGraph workflow
+            graph = create_boss_chat_graph(tenant)
+            final_state = graph.run(initial_state)
+            
+            # Extract response and metadata
+            response_text = final_state.get("final_response")
+            
+            # Ensure response_text is always a valid non-empty string
+            if not response_text or not isinstance(response_text, str) or not response_text.strip():
+                logger.warning(f"Invalid final_response in state: {response_text}, type: {type(response_text)}")
+                # Try to get response from agent outputs as fallback
+                agent_outputs = final_state.get("agent_outputs", {})
+                minutes_output = agent_outputs.get("meeting_minutes", {})
+                general_output = agent_outputs.get("general", {})
+                
+                if minutes_output.get("status") == "success" and minutes_output.get("response"):
+                    response_text = minutes_output.get("response")
+                elif general_output.get("status") == "handled" and general_output.get("response"):
+                    response_text = general_output.get("response")
+                else:
+                    response_text = "I encountered an error generating a response. Please try again."
+            
+            # Ensure it's a string and strip whitespace
+            response_text = str(response_text).strip()
+            if not response_text:
+                response_text = "I processed your request but didn't generate a response. Please try again."
+            
+            intent = final_state.get("intent")
+            agent_outputs = final_state.get("agent_outputs", {})
+            tool_results = final_state.get("tool_results", [])
+            errors = final_state.get("errors", [])
+            metadata = final_state.get("metadata", {})
+            
+            logger.info(f"Returning response to UI: length={len(response_text)}, preview={response_text[:100]}...")
+            
+            # Create or update conversation
+            from tenancy.models import Conversation, ROLE_BOSS_ASSISTANT
+            
+            try:
+                if conversation_id:
+                    # Update existing conversation
+                    try:
+                        conversation = Conversation.objects.for_tenant(tenant).get(id=conversation_id)
+                        
+                        # Update conversation transcript
+                        transcript = conversation.transcript or ""
+                        conversation.transcript = (
+                            f"{transcript}\n\nUser: {message}\n\nAssistant: {response_text}"
+                        )
+                        
+                        # Update structured messages if available
+                        if hasattr(conversation, "messages"):
+                            messages = conversation.messages or []
+                            messages.extend([
+                                {"role": "user", "content": message, "timestamp": timezone.now().isoformat()},
+                                {"role": "assistant", "content": response_text, "timestamp": timezone.now().isoformat()},
+                            ])
+                            # Trim to last 30 messages
+                            if len(messages) > 30:
+                                messages = messages[-30:]
+                            conversation.messages = messages
+                        
+                        conversation.save()
+                    except Conversation.DoesNotExist:
+                        logger.warning(f"Conversation {conversation_id} not found, creating new one")
+                        conversation_id = None  # Will create new conversation below
+                
+                # Create new conversation if conversation_id is None
+                if not conversation_id:
+                    # Generate a subject from the first user message
+                    subject = message[:100] if len(message) <= 100 else message[:97] + "..."
+                    
+                    conversation = Conversation.objects.create(
+                        tenant=tenant,
+                        agent_role=ROLE_BOSS_ASSISTANT,
+                        subject=subject,
+                        transcript=f"User: {message}\n\nAssistant: {response_text}",
+                        messages=[
+                            {"role": "user", "content": message, "timestamp": timezone.now().isoformat()},
+                            {"role": "assistant", "content": response_text, "timestamp": timezone.now().isoformat()},
+                        ],
+                        last_topic=message[:200],  # First 200 chars as topic
+                    )
+                    conversation_id = str(conversation.id)
+                    logger.info(f"Created new conversation {conversation_id} for tenant {tenant.slug}")
+                    
+            except Exception as e:
+                logger.error(f"Failed to create/update conversation: {e}", exc_info=True)
+                # Continue even if conversation save fails - don't break the response
+            
+            # Transform tool_results to match frontend format (type/data instead of tool/result)
+            # Frontend expects: [{ type: string, data: any }]
+            # Backend sends: [{ tool: string, result: any, timestamp: string }]
+            transformed_tool_results = []
+            for tr in tool_results:
+                if isinstance(tr, dict):
+                    # Transform tool/result to type/data format
+                    tool_type = tr.get("tool", "unknown")
+                    tool_data = tr.get("result")
+                    
+                    # Only include if data is valid (not None/empty)
+                    # Frontend will stringify undefined as "undefined" string, so we must filter out None/undefined
+                    if tool_data is not None:
+                        # Ensure data is a valid dict or list (not None, not empty string, etc.)
+                        if isinstance(tool_data, (dict, list)) and tool_data:
+                            transformed_tool_results.append({
+                                "type": tool_type,
+                                "data": tool_data,
+                            })
+                        elif isinstance(tool_data, str) and tool_data.strip():
+                            # If it's a string, wrap it in a dict
+                            transformed_tool_results.append({
+                                "type": tool_type,
+                                "data": {"message": tool_data},
+                            })
+            
+            # Return LangGraph result (compatible with frontend)
+            # Ensure response_text is always a valid string (never None or undefined)
+            if not response_text or not isinstance(response_text, str):
+                logger.error(f"Invalid response_text before sending to UI: {response_text}, type: {type(response_text)}")
+                response_text = "I encountered an error generating a response. Please try again."
+            
+            response_data = {
+                'success': True,
+                'response': str(response_text).strip(),  # Ensure it's a string
+                'conversation_id': conversation_id,
+                'intent': intent,
+                'metadata': {
+                    'execution_time': metadata.get('execution_time'),
+                    'agents_executed': final_state.get('next_agents', []),
                 },
-                status=status.HTTP_200_OK if result.get('success') else status.HTTP_500_INTERNAL_SERVER_ERROR,
+            }
+            
+            # Only include tool_results if there are valid ones (frontend will render them as separate messages)
+            if transformed_tool_results:
+                response_data['tool_results'] = transformed_tool_results
+            
+            # Only include errors if there are any
+            if errors:
+                response_data['errors'] = errors
+            
+            logger.info(f"Sending response to UI: response_length={len(response_data['response'])}, tool_results_count={len(transformed_tool_results) if transformed_tool_results else 0}")
+            
+            return Response(
+                response_data,
+                status=status.HTTP_200_OK,
             )
         
         except Exception as e:

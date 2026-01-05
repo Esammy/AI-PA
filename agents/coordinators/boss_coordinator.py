@@ -1,17 +1,27 @@
 """
-Boss Coordinator - Routes messages for boss system.
+Boss Coordinator - DEPRECATED.
 
-Handles routing for the executive managing their own schedule.
-Routes to appropriate agents based on intent (calendar queries, analytics, etc.).
+This coordinator has been replaced by the LangGraph-based workflow system.
+See agents/langgraph/ for the new architecture.
+
+DEPRECATED: This class is kept for backward compatibility only.
+New code should use agents.langgraph.graph.create_boss_chat_graph() instead.
 """
 from __future__ import annotations
 
 import logging
+import warnings
 from typing import Dict
 
 from .base_coordinator import BaseCoordinator
 
 logger = logging.getLogger(__name__)
+
+warnings.warn(
+    "BossCoordinator is deprecated. Use agents.langgraph.graph.create_boss_chat_graph() instead.",
+    DeprecationWarning,
+    stacklevel=2
+)
 
 
 class BossCoordinator(BaseCoordinator):

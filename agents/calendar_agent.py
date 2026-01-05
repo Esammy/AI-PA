@@ -1,8 +1,22 @@
 """
-Calendar Agent - Handles Google Calendar integration for meeting scheduling.
-FIXED: Proper WAT (West Africa Time) timezone handling
+Calendar Agent - DEPRECATED (Partially).
+
+Most calendar logic has been moved to CalendarTool for direct Google Calendar API integration.
+This agent is still used by some services (focus_time_service, optimal_time_service) but
+should be replaced with CalendarTool in future updates.
+
+DEPRECATED: For new code, use tools.calendar_tool.CalendarTool directly.
+The tool provides all calendar operations with better performance and direct API access.
 """
 from __future__ import annotations
+
+import warnings
+
+warnings.warn(
+    "CalendarAgent is deprecated. Use tools.calendar_tool.CalendarTool directly instead.",
+    DeprecationWarning,
+    stacklevel=2
+)
 
 import hashlib
 import logging

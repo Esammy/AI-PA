@@ -1,17 +1,27 @@
 """
-Public Coordinator - Routes messages for public-facing system.
+Public Coordinator - DEPRECATED.
 
-Handles routing for external users booking meetings with the boss.
-Currently routes all messages to public_chat_agent.
+This coordinator has been replaced by direct PublicChatAgent usage.
+See agents/views.py PublicChatView for the new implementation.
+
+DEPRECATED: This class is kept for backward compatibility only.
+New code should use PublicChatAgent directly.
 """
 from __future__ import annotations
 
 import logging
+import warnings
 from typing import Dict
 
 from .base_coordinator import BaseCoordinator
 
 logger = logging.getLogger(__name__)
+
+warnings.warn(
+    "PublicCoordinator is deprecated. Use PublicChatAgent directly instead.",
+    DeprecationWarning,
+    stacklevel=2
+)
 
 
 class PublicCoordinator(BaseCoordinator):

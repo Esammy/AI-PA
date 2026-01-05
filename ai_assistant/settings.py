@@ -664,6 +664,11 @@ LOGGING = {
             'level': 'INFO',
             'propagate': False,
         },
+        'agents.langgraph': {
+            'handlers': ['console', 'file'],
+            'level': 'DEBUG' if DEBUG else 'INFO',
+            'propagate': False,
+        },
     },
     'root': {
         'handlers': ['console', 'file'],

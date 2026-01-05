@@ -48,16 +48,15 @@ class DashboardStatsView(APIView):
         today_end = today_start + timedelta(days=1)
         
         # Count meetings this week
-        meetings_this_week = CalendarEvent.objects.filter(
-            tenant=tenant,
+        # Use for_tenant() for proper tenant scoping
+        meetings_this_week = CalendarEvent.objects.for_tenant(tenant).filter(
             start_at__gte=week_start,
             start_at__lt=week_end,
             status__in=[CalendarEvent.STATUS_SCHEDULED, CalendarEvent.STATUS_COMPLETED]
         ).count()
         
         # Count upcoming meetings today
-        upcoming_today = CalendarEvent.objects.filter(
-            tenant=tenant,
+        upcoming_today = CalendarEvent.objects.for_tenant(tenant).filter(
             start_at__gte=now,
             start_at__lt=today_end,
             status=CalendarEvent.STATUS_SCHEDULED
@@ -65,8 +64,7 @@ class DashboardStatsView(APIView):
         
         # Count pending meeting requests (scheduled but not completed)
         # This could be meetings without confirmed attendees or awaiting responses
-        pending_requests = CalendarEvent.objects.filter(
-            tenant=tenant,
+        pending_requests = CalendarEvent.objects.for_tenant(tenant).filter(
             start_at__gte=now,
             status=CalendarEvent.STATUS_SCHEDULED
         ).count()
@@ -107,8 +105,8 @@ class DashboardActivityView(APIView):
         now = timezone.now()
         
         # Get recent bookings (calendar events created in last 7 days)
-        recent_events = CalendarEvent.objects.filter(
-            tenant=tenant,
+        # Use for_tenant() for proper tenant scoping
+        recent_events = CalendarEvent.objects.for_tenant(tenant).filter(
             created_at__gte=now - timedelta(days=7)
         ).order_by('-created_at')[:10]
         
@@ -174,8 +172,8 @@ class ConversationHistoryView(APIView):
         
         # Get boss assistant conversations (not public chat)
         # Sort by starred first, then by occurred_at
-        conversations = Conversation.objects.filter(
-            tenant=tenant,
+        # Use for_tenant() for proper tenant scoping
+        conversations = Conversation.objects.for_tenant(tenant).filter(
             agent_role=ROLE_BOSS_ASSISTANT
         ).order_by('-is_starred', '-occurred_at')[:50]
         
@@ -230,10 +228,9 @@ class ConversationDetailView(APIView):
                 status=status.HTTP_404_NOT_FOUND
             )
         
-        # Get conversation
+        # Get conversation using for_tenant() for proper tenant scoping
         conversation = get_object_or_404(
-            Conversation,
-            tenant=tenant,
+            Conversation.objects.for_tenant(tenant),
             id=conversation_id
         )
         
@@ -266,10 +263,9 @@ class ConversationDetailView(APIView):
                 status=status.HTTP_404_NOT_FOUND
             )
         
-        # Get conversation
+        # Get conversation using for_tenant() for proper tenant scoping
         conversation = get_object_or_404(
-            Conversation,
-            tenant=tenant,
+            Conversation.objects.for_tenant(tenant),
             id=conversation_id
         )
         
@@ -299,10 +295,9 @@ class ConversationDetailView(APIView):
                 status=status.HTTP_404_NOT_FOUND
             )
         
-        # Get conversation
+        # Get conversation using for_tenant() for proper tenant scoping
         conversation = get_object_or_404(
-            Conversation,
-            tenant=tenant,
+            Conversation.objects.for_tenant(tenant),
             id=conversation_id
         )
         
