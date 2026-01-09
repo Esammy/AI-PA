@@ -56,6 +56,18 @@ DEBUG = env('DJANGO_DEBUG')
 if not DEBUG:
     raise ValueError('DJANGO_DEBUG is not set in the .env file.')
 
+# Production security settings (only when DEBUG=False)
+if not DEBUG:
+    SECURE_SSL_REDIRECT = True
+    SESSION_COOKIE_SECURE = True
+    CSRF_COOKIE_SECURE = True
+    SECURE_BROWSER_XSS_FILTER = True
+    SECURE_CONTENT_TYPE_NOSNIFF = True
+    X_FRAME_OPTIONS = 'DENY'
+    SECURE_HSTS_SECONDS = 31536000  # 1 year
+    SECURE_HSTS_INCLUDE_SUBDOMAINS = True
+    SECURE_HSTS_PRELOAD = True
+
 PLATFORM_DOMAIN = env('PLATFORM_DOMAIN', default='localhost').strip().lstrip('.')
 if not PLATFORM_DOMAIN:
     PLATFORM_DOMAIN = 'localhost'
@@ -116,6 +128,16 @@ for host in {PLATFORM_DOMAIN, MAIN_SITE_DOMAIN}:
         _default_allowed_hosts.append(f".{host}")
 _default_allowed_hosts.extend(MAIN_SITE_ADDITIONAL_HOSTS)
 
+# Add production hosts when not in DEBUG mode
+if not DEBUG:
+    # EC2 instance IPs
+    _default_allowed_hosts.extend(['44.200.17.84', '172.31.6.138'])
+    # Vercel domain from environment variable
+    vercel_domain = env('VERCEL_DOMAIN', default='').strip()
+    if vercel_domain:
+        _default_allowed_hosts.append(vercel_domain)
+        _default_allowed_hosts.append('*.vercel.app')
+
 raw_allowed_hosts = env.list('DJANGO_ALLOWED_HOSTS', default=_default_allowed_hosts)
 ALLOWED_HOSTS = [
     host.strip()
@@ -172,17 +194,27 @@ MIDDLEWARE = [
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
 ]
 
-CORS_ALLOWED_ORIGINS = [
-         "http://localhost:3000",  # Next.js dev server
-         "http://127.0.0.1:3000",
-     ]
-
-# Allow all localhost subdomains for development (tenant subdomains like acme.localhost:3000)
-# In production, you should explicitly list allowed origins
-CORS_ALLOWED_ORIGIN_REGEXES = [
-    r"^http://.*\.localhost:3000$",  # Matches *.localhost:3000
-    r"^http://.*\.127\.0\.0\.1:3000$",  # Matches *.127.0.0.1:3000
-]
+# CORS settings - conditional based on DEBUG mode
+if DEBUG:
+    # Development CORS settings
+    CORS_ALLOWED_ORIGINS = [
+        "http://localhost:3000",  # Next.js dev server
+        "http://127.0.0.1:3000",
+    ]
+    CORS_ALLOWED_ORIGIN_REGEXES = [
+        r"^http://.*\.localhost:3000$",  # Matches *.localhost:3000
+        r"^http://.*\.127\.0\.0\.1:3000$",  # Matches *.127.0.0.1:3000
+    ]
+else:
+    # Production CORS settings
+    vercel_domain = env('VERCEL_DOMAIN', default='').strip()
+    production_origins = []
+    if vercel_domain:
+        production_origins.append(f"https://{vercel_domain}")
+    CORS_ALLOWED_ORIGINS = production_origins
+    CORS_ALLOWED_ORIGIN_REGEXES = [
+        r"^https://.*\.vercel\.app$",  # Allow all Vercel preview deployments
+    ]
 
 # Allow custom headers required by the frontend
 CORS_ALLOW_HEADERS = [
@@ -276,6 +308,12 @@ SPECTACULAR_SETTINGS = {
         {'url': 'http://localhost:8000', 'description': 'Development server'},
     ],
 }
+
+# Add production server URL when not in DEBUG mode
+if not DEBUG:
+    SPECTACULAR_SETTINGS['SERVERS'].append(
+        {'url': 'https://44.200.17.84', 'description': 'Production server'}
+    )
 
 CACHES = {
     'default': {
@@ -390,16 +428,24 @@ ASSEMBLYAI_API_KEY = env('ASSEMBLYAI_API_KEY', default='').strip()
 # Django Channels Configuration
 ASGI_APPLICATION = 'ai_assistant.asgi.application'
 
-CHANNEL_LAYERS = {
-    'default': {
-        'BACKEND': 'channels.layers.InMemoryChannelLayer',  # Use InMemory for development
-        # For production, use Redis:
-        # 'BACKEND': 'channels_redis.core.RedisChannelLayer',
-        # 'CONFIG': {
-        #     "hosts": [('127.0.0.1', 6379)],
-        # },
-    },
-}
+# Channel Layers - use Redis in production, InMemory in development
+if DEBUG:
+    CHANNEL_LAYERS = {
+        'default': {
+            'BACKEND': 'channels.layers.InMemoryChannelLayer',  # Use InMemory for development
+        },
+    }
+else:
+    CHANNEL_LAYERS = {
+        'default': {
+            'BACKEND': 'channels_redis.core.RedisChannelLayer',
+            'CONFIG': {
+                "hosts": [('127.0.0.1', 6379)],
+                "capacity": 1500,
+                "expiry": 10,
+            },
+        },
+    }
 
 # WebSocket Token Configuration
 WS_TOKEN_SECRET = env('WS_TOKEN_SECRET', default=SECRET_KEY)
@@ -449,9 +495,16 @@ STATICFILES_DIRS = [
 # Where static files are collected for production
 STATIC_ROOT = BASE_DIR / 'staticfiles'
 
-# Email backend
+# Email backend - use SMTP in production, console in development
 if DEBUG:
     EMAIL_BACKEND = 'django.core.mail.backends.console.EmailBackend'
+else:
+    EMAIL_BACKEND = 'django.core.mail.backends.smtp.EmailBackend'
+    EMAIL_HOST = env('EMAIL_HOST', default='smtp.gmail.com')
+    EMAIL_PORT = env.int('EMAIL_PORT', default=587)
+    EMAIL_USE_TLS = True
+    EMAIL_HOST_USER = env('EMAIL_HOST_USER', default='')
+    EMAIL_HOST_PASSWORD = env('EMAIL_HOST_PASSWORD', default='')
 
 # OAuth state settings
 OAUTH_STATE_MAX_AGE_SECONDS = env.int('OAUTH_STATE_MAX_AGE_SECONDS', default=600)
@@ -465,16 +518,29 @@ DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 # Try to get from environment, with fallback to os.environ (for manual parsing fallback)
 GOOGLE_OAUTH_CLIENT_ID = (env('GOOGLE_OAUTH_CLIENT_ID', default=os.environ.get('GOOGLE_OAUTH_CLIENT_ID', '')) or '').strip()
 GOOGLE_OAUTH_CLIENT_SECRET = (env('GOOGLE_OAUTH_CLIENT_SECRET', default=os.environ.get('GOOGLE_OAUTH_CLIENT_SECRET', '')) or '').strip()
-GOOGLE_OAUTH_REDIRECT_URI = (env('GOOGLE_OAUTH_REDIRECT_URI', default=os.environ.get('GOOGLE_OAUTH_REDIRECT_URI', 'http://localhost:8000/api/v1/services/calendar/google/callback/')) or 'http://localhost:8000/api/v1/services/calendar/google/callback/').strip()
+
+# Google OAuth Redirect URI - production vs development
+if DEBUG:
+    GOOGLE_OAUTH_REDIRECT_URI = (env('GOOGLE_OAUTH_REDIRECT_URI', default=os.environ.get('GOOGLE_OAUTH_REDIRECT_URI', 'http://localhost:8000/api/v1/services/calendar/google/callback/')) or 'http://localhost:8000/api/v1/services/calendar/google/callback/').strip()
+else:
+    GOOGLE_OAUTH_REDIRECT_URI = (env('GOOGLE_OAUTH_REDIRECT_URI', default='https://44.200.17.84/api/v1/services/calendar/google/callback/')).strip()
 
 # OAuth Redirect URL Whitelist (for security)
 # URLs in this list are allowed as redirect_url in OAuth state parameter
-# Empty list means all URLs are allowed (development only - not recommended for production)
-OAUTH_REDIRECT_URL_WHITELIST = env.list('OAUTH_REDIRECT_URL_WHITELIST', default=[
-    'http://localhost:3000',  # Development frontend
-    'http://localhost:8000',  # Development backend
-    # Add production URLs here
-])
+if DEBUG:
+    OAUTH_REDIRECT_URL_WHITELIST = env.list('OAUTH_REDIRECT_URL_WHITELIST', default=[
+        'http://localhost:3000',  # Development frontend
+        'http://localhost:8000',  # Development backend
+    ])
+else:
+    # Production OAuth redirect URLs
+    vercel_domain = env('VERCEL_DOMAIN', default='').strip()
+    production_whitelist = [
+        'https://44.200.17.84',  # EC2 IP
+    ]
+    if vercel_domain:
+        production_whitelist.append(f'https://{vercel_domain}')
+    OAUTH_REDIRECT_URL_WHITELIST = env.list('OAUTH_REDIRECT_URL_WHITELIST', default=production_whitelist)
 
 # Encrypted Model Fields Configuration
 # django-encrypted-model-fields uses FIELD_ENCRYPTION_KEY setting
