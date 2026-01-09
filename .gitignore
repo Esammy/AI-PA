@@ -13,3 +13,6 @@ AWS_DEPLOYMENT_GUIDE.md
 BOOKING_FLOW_ANALYSIS.md
 REFACTORING_PLAN.md
 logs
+
+__pycache__/
+*.pyc
