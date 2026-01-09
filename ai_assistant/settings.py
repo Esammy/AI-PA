@@ -52,9 +52,10 @@ if not SECRET_KEY:
     raise ValueError('DJANGO_SECRET_KEY is not set in the .env file.')
 
 # SECURITY WARNING: don't run with debug turned on in production!
-DEBUG = env('DJANGO_DEBUG')
-if not DEBUG:
+# Check if DJANGO_DEBUG is explicitly set in environment (not just using default)
+if 'DJANGO_DEBUG' not in os.environ:
     raise ValueError('DJANGO_DEBUG is not set in the .env file.')
+DEBUG = env('DJANGO_DEBUG')
 
 # Production security settings (only when DEBUG=False)
 if not DEBUG:
