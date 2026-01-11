@@ -65,7 +65,7 @@ if not DEBUG:
     SECURE_BROWSER_XSS_FILTER = True
     SECURE_CONTENT_TYPE_NOSNIFF = True
     X_FRAME_OPTIONS = 'DENY'
-    SECURE_HSTS_SECONDS = 31536000  # 1 year
+    SECURE_HSTS_SECONDS = 0 #31536000  # 1 year make it 31536000 when ssl is ready
     SECURE_HSTS_INCLUDE_SUBDOMAINS = False # make true when ssl is ready 
     SECURE_HSTS_PRELOAD = False # make true when ssl is ready
 
