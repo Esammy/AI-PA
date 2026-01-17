@@ -78,6 +78,25 @@ class AuthStatusView(APIView):
         return response
 
 
+class CookieCheckView(APIView):
+    """
+    Internal endpoint to verify presence of auth cookie on the current host.
+    Useful for diagnosing cookie domain/secure issues in staging/production.
+    """
+    authentication_classes = []
+    permission_classes = []
+
+    def get(self, request):
+        has_cookie = bool(request.COOKIES.get('access_token'))
+        cookies = list(request.COOKIES.keys())
+        return Response({
+            'host': request.get_host(),
+            'access_token_present': has_cookie,
+            'cookies': cookies,
+            'session_cookie_domain': getattr(settings, 'SESSION_COOKIE_DOMAIN', None),
+        })
+
+
 class HealthCheckView(APIView):
     """
     Comprehensive health check endpoint.

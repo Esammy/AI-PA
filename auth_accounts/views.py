@@ -252,6 +252,13 @@ class SignInView(APIView):
                 domain=settings.SESSION_COOKIE_DOMAIN or None,
                 max_age=7*24*60*60,  # 1 week
             )
+            # Log cookie attributes for debugging production cookie/domain issues
+            try:
+                logger.info(
+                    f"[SignInView] Set access_token cookie domain={settings.SESSION_COOKIE_DOMAIN!r} secure={not settings.DEBUG} host={request.get_host()!r} samesite='Lax' httponly=True"
+                )
+            except Exception as _:
+                logger.info("[SignInView] Set access_token cookie (failed to log host)")
             return response
         except httpx.ConnectError as e:
             logger.error(f"Supabase connection error: {e}", exc_info=True)

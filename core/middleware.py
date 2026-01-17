@@ -34,9 +34,11 @@ class WebAuthenticationMiddleware(MiddlewareMixin):
         
         # Get token from cookie only (secure method)
         token = request.COOKIES.get('access_token')
+        logger.debug(f"WebAuthenticationMiddleware: host={request.get_host()!r}, access_token_present={bool(token)}")
         
         if not token:
             # No token found - this is normal for unauthenticated requests
+            logger.debug(f"WebAuthenticationMiddleware: No access_token cookie on host={request.get_host()!r}; cookies={list(request.COOKIES.keys())}")
             return None
         
         # Set Authorization header so SupabaseJWTAuthentication can use it

@@ -19,7 +19,7 @@ from django.urls import path, include
 from django.conf import settings
 from django.conf.urls.static import static
 from drf_spectacular.views import SpectacularAPIView, SpectacularSwaggerView, SpectacularRedocView
-from core.views import AuthStatusView, HealthCheckView
+from core.views import AuthStatusView, HealthCheckView, CookieCheckView
 from marketing.views import LandingPageView, AboutPageView, ContactPageView, MinutesPageView, ApiDocsView
 
 # Import tenant URL patterns and views
@@ -48,6 +48,7 @@ urlpatterns = [
     path('api/redoc/', SpectacularRedocView.as_view(url_name='schema'), name='redoc'),
     
     path('api/v1/auth-status/', AuthStatusView.as_view(), name='auth-status'),
+    path('api/v1/internal/cookie-check/', CookieCheckView.as_view(), name='cookie-check'),
     path('api/v1/', include('auth_accounts.urls')),
     path('api/v1/llm/', include('llm.urls')),
     path('api/v1/agents/', include('agents.urls')),

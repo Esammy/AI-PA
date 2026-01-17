@@ -346,8 +346,26 @@ if not env('REDIS_URL', default=''):
         'LOCATION': 'unique-snowflake',
     }
 
-SESSION_COOKIE_DOMAIN = env('SESSION_COOKIE_DOMAIN', default=_default_cookie_domain(PLATFORM_DOMAIN))
-CSRF_COOKIE_DOMAIN = env('CSRF_COOKIE_DOMAIN', default=_default_cookie_domain(PLATFORM_DOMAIN))
+# Cookie domain configuration: prefer explicit PRODUCTION_COOKIE_DOMAIN when provided
+logger = logging.getLogger(__name__)
+COOKIE_DOMAIN_OVERRIDE = env('PRODUCTION_COOKIE_DOMAIN', default='').strip() or None
+if COOKIE_DOMAIN_OVERRIDE:
+    SESSION_COOKIE_DOMAIN = COOKIE_DOMAIN_OVERRIDE
+    CSRF_COOKIE_DOMAIN = COOKIE_DOMAIN_OVERRIDE
+else:
+    SESSION_COOKIE_DOMAIN = env('SESSION_COOKIE_DOMAIN', default=_default_cookie_domain(PLATFORM_DOMAIN))
+    CSRF_COOKIE_DOMAIN = env('CSRF_COOKIE_DOMAIN', default=_default_cookie_domain(PLATFORM_DOMAIN))
+
+# Allow overriding secure cookie behaviour via env (useful for staging behind HTTPS termination)
+SECURE_COOKIES = env('SECURE_COOKIES', default=(not DEBUG))
+# Ensure secure cookie flags are always defined to avoid NameError in DEBUG
+# - Defaults to SECURE_COOKIES (typically False in DEBUG, True in production unless overridden)
+SESSION_COOKIE_SECURE = bool(SECURE_COOKIES)
+CSRF_COOKIE_SECURE = bool(SECURE_COOKIES)
+
+logger.info(
+    f"Cookie config: SESSION_COOKIE_DOMAIN={SESSION_COOKIE_DOMAIN!r} CSRF_COOKIE_DOMAIN={CSRF_COOKIE_DOMAIN!r} SESSION_COOKIE_SECURE={SESSION_COOKIE_SECURE!r}"
+)
 
 # Supabase Configuration
 # Supabase is used ONLY for authentication (login, signup, JWT tokens, password reset)
