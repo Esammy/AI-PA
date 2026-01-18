@@ -23,6 +23,10 @@ class Meeting(TenantAwareModel):
 
     # Final aggregated transcript (saved after session finalization)
     final_transcript = models.TextField(blank=True, default='')
+    
+    # LLM-enhanced transcripts
+    formatted_transcript = models.TextField(blank=True, default='', help_text='LLM-corrected transcript with proper grammar and punctuation')
+    summary_transcript = models.TextField(blank=True, default='', help_text='LLM-generated summary with key points and action items')
 
     # AssemblyAI session / reference id (if provided by adapter)
     assemblyai_session_id = models.CharField(max_length=255, blank=True, default='')

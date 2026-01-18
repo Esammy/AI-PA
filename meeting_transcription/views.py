@@ -15,6 +15,7 @@ from rest_framework.views import APIView
 
 from .models import Meeting, TranscriptSegment
 from .serializers import MeetingSerializer, TranscriptSegmentSerializer
+from .llm_service import TranscriptEnhancementService
 
 
 class WSTokenView(APIView):
@@ -185,3 +186,128 @@ class MeetingViewSet(viewsets.ModelViewSet):
             'count': len(queryset),
             'results': serializer.data,
         })
+    
+    @action(detail=True, methods=['post'])
+    def format_transcript(self, request, pk=None):
+        """
+        Format the meeting transcript using LLM.
+        
+        Returns the formatted transcript. If already formatted, returns cached version.
+        Otherwise, processes with LLM and saves to database.
+        
+        Query Parameters:
+            force (bool): If true, regenerate even if cached version exists
+        """
+        meeting = self.get_object()
+        tenant = getattr(request, 'tenant', None)
+        force = request.query_params.get('force', 'false').lower() == 'true'
+        
+        # Check if already formatted (unless force regeneration)
+        if meeting.formatted_transcript and not force:
+            return Response({
+                'id': str(meeting.id),
+                'formatted_transcript': meeting.formatted_transcript,
+                'cached': True,
+            })
+        
+        # Get the original transcript
+        original_text = meeting.final_transcript
+        if not original_text:
+            # Fallback: reconstruct from segments
+            final_segments = meeting.segments.filter(type=TranscriptSegment.TYPE_FINAL).order_by('sequence')
+            if final_segments.exists():
+                original_text = ' '.join(segment.text for segment in final_segments if segment.text.strip())
+        
+        if not original_text or not original_text.strip():
+            return Response({
+                'error': 'No transcript available to format'
+            }, status=status.HTTP_400_BAD_REQUEST)
+        
+        try:
+            # Format using LLM
+            formatted_text = TranscriptEnhancementService.format_transcript(
+                original_text=original_text,
+                tenant=tenant,
+            )
+            
+            # Save to database
+            meeting.formatted_transcript = formatted_text
+            meeting.save(update_fields=['formatted_transcript'])
+            
+            return Response({
+                'id': str(meeting.id),
+                'formatted_transcript': formatted_text,
+                'cached': False,
+            })
+            
+        except ValueError as e:
+            return Response({
+                'error': str(e)
+            }, status=status.HTTP_400_BAD_REQUEST)
+        except Exception as e:
+            return Response({
+                'error': f'Failed to format transcript: {str(e)}'
+            }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+    
+    @action(detail=True, methods=['post'])
+    def summarize_transcript(self, request, pk=None):
+        """
+        Summarize the meeting transcript using LLM.
+        
+        Returns the summary with key points and action items.
+        If already summarized, returns cached version.
+        Otherwise, processes with LLM and saves to database.
+        
+        Query Parameters:
+            force (bool): If true, regenerate even if cached version exists
+        """
+        meeting = self.get_object()
+        tenant = getattr(request, 'tenant', None)
+        force = request.query_params.get('force', 'false').lower() == 'true'
+        
+        # Check if already summarized (unless force regeneration)
+        if meeting.summary_transcript and not force:
+            return Response({
+                'id': str(meeting.id),
+                'summary_transcript': meeting.summary_transcript,
+                'cached': True,
+            })
+        
+        # Get the original transcript
+        original_text = meeting.final_transcript
+        if not original_text:
+            # Fallback: reconstruct from segments
+            final_segments = meeting.segments.filter(type=TranscriptSegment.TYPE_FINAL).order_by('sequence')
+            if final_segments.exists():
+                original_text = ' '.join(segment.text for segment in final_segments if segment.text.strip())
+        
+        if not original_text or not original_text.strip():
+            return Response({
+                'error': 'No transcript available to summarize'
+            }, status=status.HTTP_400_BAD_REQUEST)
+        
+        try:
+            # Summarize using LLM
+            summary_text = TranscriptEnhancementService.summarize_transcript(
+                original_text=original_text,
+                tenant=tenant,
+            )
+            
+            # Save to database
+            meeting.summary_transcript = summary_text
+            meeting.save(update_fields=['summary_transcript'])
+            
+            return Response({
+                'id': str(meeting.id),
+                'summary_transcript': summary_text,
+                'cached': False,
+            })
+            
+        except ValueError as e:
+            return Response({
+                'error': str(e)
+            }, status=status.HTTP_400_BAD_REQUEST)
+        except Exception as e:
+            return Response({
+                'error': f'Failed to summarize transcript: {str(e)}'
+            }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
