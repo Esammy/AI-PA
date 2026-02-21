@@ -19,6 +19,7 @@ from .views import (
     send_due_notifications,
     suggest_optimal_times,
 )
+from .whatsapp_webhook import whatsapp_webhook
 
 app_name = 'services'
 
@@ -39,4 +40,6 @@ urlpatterns = [
     path('focus-time/auto-block/', auto_block_focus_time, name='auto-block-focus-time'),
     path('optimal-times/', suggest_optimal_times, name='suggest-optimal-times'),
     path('wellness/reminders/', schedule_wellness_reminders, name='schedule-wellness-reminders'),
+    # WhatsApp webhook
+    path('whatsapp/webhook/', whatsapp_webhook, name='whatsapp-webhook'),
 ]

@@ -561,6 +561,13 @@ else:
         production_whitelist.append(f'https://{vercel_domain}')
     OAUTH_REDIRECT_URL_WHITELIST = env.list('OAUTH_REDIRECT_URL_WHITELIST', default=production_whitelist)
 
+# Twilio Configuration
+TWILIO_ACCOUNT_SID = env('TWILIO_ACCOUNT_SID', default='').strip()
+TWILIO_AUTH_TOKEN = env('TWILIO_AUTH_TOKEN', default='').strip()
+TWILIO_WHATSAPP_FROM = env('TWILIO_WHATSAPP_FROM', default='whatsapp:+14155238886').strip()
+# Optional: valid HTTPS URL to override account default StatusCallback (avoids 21609 when account has "none")
+TWILIO_STATUS_CALLBACK = env('TWILIO_STATUS_CALLBACK', default='').strip() or None
+
 # Encrypted Model Fields Configuration
 # django-encrypted-model-fields uses FIELD_ENCRYPTION_KEY setting
 # Must be a Fernet key (32 url-safe base64-encoded bytes as a string)
@@ -720,18 +727,18 @@ LOGGING = {
             'propagate': False,
         },
         'django.db.backends': {
-            'handlers': ['console_debug'],
+            'handlers': ['file'],
             'level': 'DEBUG' if DEBUG else 'INFO',
             'propagate': False,
         },
         'agents': {
             'handlers': ['console', 'file'],
-            'level': 'DEBUG' if DEBUG else 'INFO',
+            'level': 'WARNING',
             'propagate': False,
         },
         'tenancy': {
             'handlers': ['console', 'file'],
-            'level': 'DEBUG' if DEBUG else 'INFO',
+            'level': 'WARNING',
             'propagate': False,
         },
         'auth_accounts': {
@@ -751,7 +758,27 @@ LOGGING = {
         },
         'agents.langgraph': {
             'handlers': ['console', 'file'],
-            'level': 'DEBUG' if DEBUG else 'INFO',
+            'level': 'WARNING',
+            'propagate': False,
+        },
+        'dashboard': {
+            'handlers': ['console', 'file'],
+            'level': 'WARNING',
+            'propagate': False,
+        },
+        'llm': {
+            'handlers': ['console', 'file'],
+            'level': 'WARNING',
+            'propagate': False,
+        },
+        'httpx': {
+            'handlers': ['file'],
+            'level': 'WARNING',
+            'propagate': False,
+        },
+        'twilio': {
+            'handlers': ['file'],
+            'level': 'WARNING',
             'propagate': False,
         },
     },

@@ -322,6 +322,12 @@ class TenantUser(TenantAwareModel):
     role = models.CharField(max_length=32, choices=ROLE_CHOICES, default=ROLE_MEMBER)
     is_active = models.BooleanField(default=True)
     metadata = models.JSONField(default=dict, blank=True)
+    phone_number = models.CharField(
+        max_length=20,
+        blank=True,
+        db_index=True,
+        help_text="User's WhatsApp phone number (E.164 format, e.g., +2349052811299)",
+    )
 
     objects: TenantScopedManager = TenantScopedManager()
 
@@ -697,11 +703,13 @@ class Conversation(TenantAwareModel):
     CHANNEL_EMAIL = "email"
     CHANNEL_CHAT = "chat"
     CHANNEL_WEBHOOK = "webhook"
+    CHANNEL_WHATSAPP = "whatsapp"
     CHANNEL_CHOICES = [
         (CHANNEL_VOICE, "Voice"),
         (CHANNEL_EMAIL, "Email"),
         (CHANNEL_CHAT, "Chat"),
         (CHANNEL_WEBHOOK, "Webhook"),
+        (CHANNEL_WHATSAPP, "WhatsApp"),
     ]
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
@@ -731,6 +739,16 @@ class Conversation(TenantAwareModel):
         choices=ROLE_CHOICES,
         default=ROLE_PUBLIC_ASSISTANT,
         help_text="Which assistant handled this conversation.",
+    )
+    whatsapp_phone_number = models.CharField(
+        max_length=20,
+        blank=True,
+        help_text="Customer's WhatsApp phone number (E.164 format, e.g., +2348012345678)"
+    )
+    whatsapp_message_sid = models.CharField(
+        max_length=255,
+        blank=True,
+        help_text="Twilio message SID for tracking"
     )
 
     objects: TenantScopedManager = TenantScopedManager()

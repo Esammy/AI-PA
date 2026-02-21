@@ -113,6 +113,21 @@ class ServiceStatusView(APIView):
             status_data['calendar']['google'] = {'connected': False}
         if 'google' not in status_data['email']:
             status_data['email']['google'] = {'connected': False}
+        
+        # Add WhatsApp status (always connected via Twilio sandbox)
+        from django.conf import settings
+        whatsapp_configured = bool(
+            settings.TWILIO_ACCOUNT_SID and 
+            settings.TWILIO_AUTH_TOKEN and 
+            settings.TWILIO_WHATSAPP_FROM
+        )
+        
+        status_data['whatsapp'] = {
+            'connected': whatsapp_configured,
+            'phone_number': settings.TWILIO_WHATSAPP_FROM.replace('whatsapp:', '') if whatsapp_configured else None,
+            'sandbox': True,
+            'display_name': tenant.name,
+        }
 
         return Response(status_data, status=status.HTTP_200_OK)
 
