@@ -514,6 +514,10 @@ STATICFILES_DIRS = [
 # Where static files are collected for production
 STATIC_ROOT = BASE_DIR / 'staticfiles'
 
+# Media files (user uploads) - use /media/ so urlpatterns do not catch /ws/ or other paths
+MEDIA_URL = '/media/'
+MEDIA_ROOT = BASE_DIR / 'media'
+
 # Email backend - use SMTP in production, console in development
 if DEBUG:
     EMAIL_BACKEND = 'django.core.mail.backends.console.EmailBackend'
