@@ -548,6 +548,11 @@ if DEBUG:
 else:
     GOOGLE_OAUTH_REDIRECT_URI = (env('GOOGLE_OAUTH_REDIRECT_URI', default='https://44.200.17.84/api/v1/services/calendar/google/callback/')).strip()
 
+# Microsoft Outlook OAuth2 (Graph API)
+OUTLOOK_CLIENT_ID = (env('OUTLOOK_CLIENT_ID', default=os.environ.get('OUTLOOK_CLIENT_ID', '')) or '').strip()
+OUTLOOK_CLIENT_SECRET = (env('OUTLOOK_CLIENT_SECRET', default=os.environ.get('OUTLOOK_CLIENT_SECRET', '')) or '').strip()
+OUTLOOK_REDIRECT_URI = (env('OUTLOOK_REDIRECT_URI', default=os.environ.get('OUTLOOK_REDIRECT_URI', 'http://localhost:8000/api/v1/services/calendar/outlook/callback/')) or 'http://localhost:8000/api/v1/services/calendar/outlook/callback/').strip()
+
 # OAuth Redirect URL Whitelist (for security)
 # URLs in this list are allowed as redirect_url in OAuth state parameter
 if DEBUG:

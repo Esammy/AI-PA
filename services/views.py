@@ -28,6 +28,7 @@ from services.wellness_service import WellnessService
 from tenancy.models import CalendarEvent, ServiceConnection, TenantPreference
 
 from .google_oauth import GoogleOAuthService
+from .microsoft_oauth import MicrosoftOAuthService
 from .utils import sign_oauth_state, verify_oauth_state, validate_redirect_url
 
 logger = logging.getLogger(__name__)
@@ -107,12 +108,21 @@ class ServiceStatusView(APIView):
                 status_data['calendar']['google'] = service_data
             elif conn.service_type == ServiceConnection.SERVICE_GOOGLE_EMAIL:
                 status_data['email']['google'] = service_data
+            elif conn.service_type == ServiceConnection.SERVICE_OUTLOOK_CALENDAR:
+                service_data['calendar_id'] = conn.calendar_id or ''
+                status_data['calendar']['microsoft'] = service_data
+            elif conn.service_type == ServiceConnection.SERVICE_OUTLOOK_EMAIL:
+                status_data['email']['microsoft'] = service_data
 
         # Add default "not connected" status for missing services
         if 'google' not in status_data['calendar']:
             status_data['calendar']['google'] = {'connected': False}
         if 'google' not in status_data['email']:
             status_data['email']['google'] = {'connected': False}
+        if 'microsoft' not in status_data['calendar']:
+            status_data['calendar']['microsoft'] = {'connected': False}
+        if 'microsoft' not in status_data['email']:
+            status_data['email']['microsoft'] = {'connected': False}
         
         # Add WhatsApp status (always connected via Twilio sandbox)
         from django.conf import settings
@@ -441,6 +451,174 @@ def google_calendar_callback(request):
             {'error': f'Failed to connect Google Calendar: {str(e)}'},
             status=status.HTTP_500_INTERNAL_SERVER_ERROR,
         )
+
+
+@method_decorator(csrf_exempt, name='dispatch')
+class OutlookCalendarConnectView(APIView):
+    """Start Microsoft Outlook Calendar OAuth flow. GET /api/v1/services/calendar/outlook/connect/"""
+
+    permission_classes = [IsAuthenticated]
+
+    def initial(self, request, *args, **kwargs):
+        super().initial(request, *args, **kwargs)
+        if not getattr(request, 'tenant', None):
+            self._resolve_tenant(request)
+
+    def _resolve_tenant(self, request):
+        tenant = getattr(request, 'tenant', None)
+        if not tenant and getattr(request, 'tenant_id', None):
+            from tenancy.models import Tenant
+            try:
+                tenant = Tenant.objects.by_external_id(request.tenant_id).get()
+                request.tenant = tenant
+            except Tenant.DoesNotExist:
+                pass
+        if not tenant:
+            tenant_user = getattr(request, 'tenant_user', None)
+            if tenant_user and tenant_user.tenant:
+                request.tenant = tenant_user.tenant
+
+    def get(self, request):
+        tenant = getattr(request, 'tenant', None)
+        if not tenant:
+            self._resolve_tenant(request)
+            tenant = getattr(request, 'tenant', None)
+        if not tenant:
+            return Response(
+                {'error': 'Tenant not available. Ensure you are authenticated and belong to a tenant.'},
+                status=status.HTTP_401_UNAUTHORIZED,
+            )
+        redirect_url = request.query_params.get('redirect_url', '')
+        if redirect_url and not validate_redirect_url(redirect_url):
+            return Response(
+                {'error': 'Invalid redirect URL', 'message': 'The provided redirect URL is not in the allowed whitelist.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        state_data = {
+            'tenant_id': tenant.external_id,
+            'redirect_url': redirect_url,
+            'service_type': ServiceConnection.SERVICE_OUTLOOK_CALENDAR,
+        }
+        state = sign_oauth_state(state_data)
+        try:
+            oauth_service = MicrosoftOAuthService()
+            auth_url = oauth_service.get_authorization_url(
+                service_type=ServiceConnection.SERVICE_OUTLOOK_CALENDAR,
+                state=state,
+            )
+            return Response(
+                {'authorization_url': auth_url, 'message': 'Redirect user to this URL to authorize Microsoft Outlook access'},
+                status=status.HTTP_200_OK,
+            )
+        except ValueError as e:
+            return Response(
+                {'error': 'Outlook OAuth not configured', 'message': str(e), 'setup_required': True},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+        except Exception as e:
+            logger.error(f"Failed to generate Outlook OAuth URL: {e}", exc_info=True)
+            return Response(
+                {'error': f'Failed to start OAuth flow: {str(e)}'},
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            )
+
+
+@ratelimit(key='ip', rate='100/h', method='GET', block=False)
+@api_view(['GET'])
+@permission_classes([])
+def outlook_calendar_callback(request):
+    """Handle Microsoft Outlook OAuth callback. GET /api/v1/services/calendar/outlook/callback/"""
+    code = request.query_params.get('code')
+    state = request.query_params.get('state', '')
+    if not code:
+        return Response(
+            {'error': request.query_params.get('error', 'Authorization code is required')},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+    if not state:
+        return Response({'error': 'State parameter is required'}, status=status.HTTP_400_BAD_REQUEST)
+    state_params = verify_oauth_state(state)
+    if not state_params:
+        return Response({'error': 'Invalid or tampered state parameter'}, status=status.HTTP_400_BAD_REQUEST)
+    tenant_id_str = state_params.get('tenant_id', '')
+    redirect_url = state_params.get('redirect_url', '')
+    if not tenant_id_str:
+        return Response({'error': 'Invalid state parameter: tenant_id missing'}, status=status.HTTP_400_BAD_REQUEST)
+    if redirect_url and not validate_redirect_url(redirect_url):
+        return Response({'error': 'Invalid redirect URL in state parameter'}, status=status.HTTP_400_BAD_REQUEST)
+    from tenancy.models import Tenant
+    import uuid as uuid_lib
+    tenant = None
+    try:
+        tenant = Tenant.objects.by_external_id(tenant_id_str).get()
+    except Tenant.DoesNotExist:
+        try:
+            tenant = Tenant.objects.get(id=uuid_lib.UUID(tenant_id_str))
+        except (ValueError, Tenant.DoesNotExist):
+            if redirect_url:
+                return redirect(f"{redirect_url}?success=false&error=tenant_not_found")
+            return Response({'error': 'Tenant not found'}, status=status.HTTP_404_NOT_FOUND)
+    try:
+        try:
+            oauth_service = MicrosoftOAuthService()
+        except ValueError as e:
+            if redirect_url:
+                return redirect(f"{redirect_url}?success=false&error=oauth_not_configured&message={str(e)}")
+            return Response({'error': 'Outlook OAuth not configured', 'message': str(e)}, status=status.HTTP_503_SERVICE_UNAVAILABLE)
+        token_data = oauth_service.exchange_code_for_tokens(
+            code=code,
+            service_type=ServiceConnection.SERVICE_OUTLOOK_CALENDAR,
+        )
+        calendar_conn, _ = ServiceConnection.objects.update_or_create(
+            tenant=tenant,
+            service_type=ServiceConnection.SERVICE_OUTLOOK_CALENDAR,
+            provider=ServiceConnection.PROVIDER_MICROSOFT,
+            defaults={
+                'access_token': token_data['access_token'],
+                'refresh_token': token_data.get('refresh_token') or '',
+                'expires_at': _ensure_timezone_aware(token_data.get('expires_at')),
+                'service_account_id': token_data.get('service_account_id', ''),
+                'is_active': True,
+                'connected_at': timezone.now(),
+            },
+        )
+        email_conn, _ = ServiceConnection.objects.update_or_create(
+            tenant=tenant,
+            service_type=ServiceConnection.SERVICE_OUTLOOK_EMAIL,
+            provider=ServiceConnection.PROVIDER_MICROSOFT,
+            defaults={
+                'access_token': token_data['access_token'],
+                'refresh_token': token_data.get('refresh_token') or '',
+                'expires_at': _ensure_timezone_aware(token_data.get('expires_at')),
+                'service_account_id': token_data.get('service_account_id', ''),
+                'is_active': True,
+                'connected_at': timezone.now(),
+            },
+        )
+        try:
+            cal_id = oauth_service.get_calendar_id(calendar_conn)
+            calendar_conn.calendar_id = cal_id
+            calendar_conn.save(update_fields=['calendar_id'])
+        except Exception as e:
+            logger.warning(f"Failed to get Outlook calendar ID: {e}")
+        if redirect_url:
+            return redirect(f"{redirect_url}?success=true&service=outlook_calendar&email_connected=true")
+        return Response(
+            {
+                'success': True,
+                'message': 'Microsoft Outlook Calendar and Email connected successfully',
+                'calendar_connection_id': str(calendar_conn.id),
+                'email_connection_id': str(email_conn.id),
+                'account_email': calendar_conn.service_account_id,
+                'services_connected': ['calendar', 'email'],
+            },
+            status=status.HTTP_200_OK,
+        )
+    except Exception as e:
+        logger.error(f"Failed to handle Outlook OAuth callback: {e}", exc_info=True)
+        if redirect_url:
+            return redirect(f"{redirect_url}?success=false&error={str(e)}")
+        return Response({'error': f'Failed to connect Outlook: {str(e)}'}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
 
 class ServiceDisconnectView(APIView):
@@ -970,13 +1148,16 @@ class CalendarEventsView(APIView):
         limit = int(request.query_params.get('limit', 10))
         sync_google = request.query_params.get('sync', 'false').lower() == 'true'
         
-        # Optionally sync with Google Calendar
+        # Optionally sync with connected calendars (Google and/or Outlook)
         if sync_google:
             try:
                 self._sync_google_calendar(tenant)
             except Exception as e:
                 logger.warning(f"Failed to sync Google Calendar for tenant {tenant.slug}: {e}")
-                # Continue anyway - return local events
+            try:
+                self._sync_outlook_calendar(tenant)
+            except Exception as e:
+                logger.warning(f"Failed to sync Outlook Calendar for tenant {tenant.slug}: {e}")
         
         # Query calendar events from database
         now = timezone.now()
@@ -1120,4 +1301,87 @@ class CalendarEventsView(APIView):
             
         except Exception as e:
             logger.error(f"Error syncing Google Calendar for tenant {tenant.slug}: {e}", exc_info=True)
+            raise
+
+    def _sync_outlook_calendar(self, tenant):
+        """Sync events from Microsoft Outlook (Graph) to local database."""
+        from .microsoft_oauth import MicrosoftOAuthService
+        from dateutil import parser as dateutil_parser
+
+        connection = ServiceConnection.objects.filter(
+            tenant=tenant,
+            service_type=ServiceConnection.SERVICE_OUTLOOK_CALENDAR,
+            is_active=True,
+        ).first()
+
+        if not connection:
+            logger.info(f"No Outlook Calendar connection for tenant {tenant.slug}")
+            return
+
+        try:
+            oauth_service = MicrosoftOAuthService()
+            client = oauth_service.get_calendar_service(connection)
+            cal_id = oauth_service.get_calendar_id(connection) or None
+
+            now = timezone.now()
+            time_max = now + timedelta(days=30)
+            outlook_events = client.list_events(now, time_max, calendar_id=cal_id)
+            synced_count = 0
+
+            for ev in outlook_events:
+                event_id = ev.get('id')
+                if not event_id:
+                    continue
+                title = ev.get('subject') or 'Untitled Event'
+                description = ev.get('bodyPreview') or ''
+                loc = ev.get('location') or {}
+                location = loc.get('displayName', '') if isinstance(loc, dict) else str(loc)
+
+                start_info = ev.get('start') or {}
+                end_info = ev.get('end') or {}
+                start_str = start_info.get('dateTime') or start_info.get('date')
+                end_str = end_info.get('dateTime') or end_info.get('date')
+                if not start_str or not end_str:
+                    continue
+
+                start_dt = dateutil_parser.isoparse(start_str)
+                end_dt = dateutil_parser.isoparse(end_str)
+                if timezone.is_naive(start_dt):
+                    start_dt = timezone.make_aware(start_dt)
+                if timezone.is_naive(end_dt):
+                    end_dt = timezone.make_aware(end_dt)
+
+                attendees = []
+                for att in ev.get('attendees') or []:
+                    email_info = att.get('emailAddress') or {}
+                    attendees.append({
+                        'email': email_info.get('address', ''),
+                        'name': email_info.get('name', ''),
+                        'response_status': att.get('status', {}).get('response', 'none'),
+                    })
+
+                organizer = ev.get('organizer') or {}
+                organizer_email = (organizer.get('emailAddress') or {}).get('address', '')
+
+                _, created = CalendarEvent.objects.update_or_create(
+                    tenant=tenant,
+                    external_id=event_id,
+                    defaults={
+                        'title': title,
+                        'description': description,
+                        'location': location,
+                        'start_at': start_dt,
+                        'end_at': end_dt,
+                        'attendees': attendees,
+                        'status': CalendarEvent.STATUS_SCHEDULED,
+                        'organizer_email': organizer_email,
+                        'metadata': {'source': 'outlook_calendar'},
+                    },
+                )
+                if created:
+                    synced_count += 1
+
+            logger.info(f"Synced {synced_count} new events from Outlook Calendar for tenant {tenant.slug}")
+        except Exception as e:
+            logger.error(f"Error syncing Outlook Calendar for tenant {tenant.slug}: {e}", exc_info=True)
             raise

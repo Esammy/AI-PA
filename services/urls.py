@@ -6,12 +6,14 @@ from django.urls import path
 from .views import (
     CalendarEventsView,
     GoogleCalendarConnectView,
+    OutlookCalendarConnectView,
     ServiceDisconnectView,
     ServiceStatusView,
     auto_block_focus_time,
     google_calendar_callback,
     learn_preferences_from_history,
     oauth_config_check,
+    outlook_calendar_callback,
     preference_suggestions,
     preferences_view,
     schedule_daily_summary,
@@ -28,6 +30,8 @@ urlpatterns = [
     path('calendar/events/', CalendarEventsView.as_view(), name='calendar-events'),
     path('calendar/google/connect/', GoogleCalendarConnectView.as_view(), name='google-calendar-connect'),
     path('calendar/google/callback/', google_calendar_callback, name='google-calendar-callback'),
+    path('calendar/outlook/connect/', OutlookCalendarConnectView.as_view(), name='outlook-calendar-connect'),
+    path('calendar/outlook/callback/', outlook_calendar_callback, name='outlook-calendar-callback'),
     path('disconnect/', ServiceDisconnectView.as_view(), name='service-disconnect'),
     path('oauth-config-check/', oauth_config_check, name='oauth-config-check'),
     # Phase 1: Preferences endpoints

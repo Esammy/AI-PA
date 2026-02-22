@@ -49,8 +49,9 @@ class CalendarTool(BaseTool):
     def __init__(self, tenant, access_level: str = BaseTool.ACCESS_PUBLIC):
         super().__init__(tenant, access_level)
         
-        # OAuth service (lazy initialization)
+        # OAuth services (lazy initialization)
         self._oauth_service = None
+        self._outlook_service = None
         
         # Conflict tracking for better error messages
         self._last_conflict_event: dict | None = None
@@ -70,6 +71,17 @@ class CalendarTool(BaseTool):
                 logger.warning(f"Google OAuth service not available: {e}")
                 self._oauth_service = None
         return self._oauth_service
+
+    def _get_outlook_service(self):
+        """Lazy initialization of Microsoft Outlook OAuth service."""
+        if getattr(self, '_outlook_service', None) is None:
+            try:
+                from services.microsoft_oauth import MicrosoftOAuthService
+                self._outlook_service = MicrosoftOAuthService()
+            except (ValueError, Exception) as e:
+                logger.warning(f"Outlook OAuth not available: {e}")
+                self._outlook_service = None
+        return getattr(self, '_outlook_service', None)
     
     def _get_user_timezone(self) -> pytz.timezone:
         """
@@ -358,10 +370,8 @@ class CalendarTool(BaseTool):
     
     def _check_calendar_access(self) -> tuple[bool, ServiceConnection | None, str | None]:
         """
-        Check if calendar is connected.
-        
-        Returns:
-            (has_access, service_connection, error_message)
+        Check if calendar is connected (Google or Microsoft Outlook). Prefer Google, then Outlook.
+        Returns: (has_access, service_connection, error_message)
         """
         try:
             service_connection = ServiceConnection.objects.for_tenant(self.tenant).filter(
@@ -371,21 +381,29 @@ class CalendarTool(BaseTool):
             ).first()
 
             if not service_connection:
+                service_connection = ServiceConnection.objects.for_tenant(self.tenant).filter(
+                    service_type=ServiceConnection.SERVICE_OUTLOOK_CALENDAR,
+                    provider=ServiceConnection.PROVIDER_MICROSOFT,
+                    is_active=True,
+                ).first()
+
+            if not service_connection:
                 return (
                     False,
                     None,
-                    "Your Google Calendar is not connected. Please connect your calendar to enable meeting scheduling.",
+                    "No calendar is connected. Please connect Google Calendar or Microsoft Outlook in Settings > Integrations.",
                 )
 
-            # Check if token needs refresh
-            oauth_service = self._get_oauth_service()
-            if service_connection.needs_refresh and oauth_service:
-                if not oauth_service.refresh_access_token(service_connection):
-                    return (
-                        False,
-                        service_connection,
-                        "Failed to refresh calendar access. Please reconnect your Google Calendar.",
-                    )
+            if service_connection.provider == ServiceConnection.PROVIDER_GOOGLE:
+                oauth_service = self._get_oauth_service()
+                if service_connection.needs_refresh and oauth_service:
+                    if not oauth_service.refresh_access_token(service_connection):
+                        return (False, service_connection, "Failed to refresh calendar access. Please reconnect your calendar.")
+            else:
+                outlook_service = self._get_outlook_service()
+                if service_connection.needs_refresh and outlook_service:
+                    if not outlook_service.refresh_access_token(service_connection):
+                        return (False, service_connection, "Failed to refresh Outlook calendar access. Please reconnect in Settings > Integrations.")
 
             return (True, service_connection, None)
 
@@ -394,29 +412,24 @@ class CalendarTool(BaseTool):
             return (False, None, f"Error checking calendar access: {str(e)}")
     
     def _resolve_calendar_id(self, service_connection: ServiceConnection) -> str:
-        """
-        Resolve the calendar ID based on routing configuration.
-        
-        Args:
-            service_connection: ServiceConnection instance
-        
-        Returns:
-            Calendar ID string
-        """
+        """Resolve calendar ID (Google or Outlook)."""
         try:
+            if service_connection.provider == ServiceConnection.PROVIDER_MICROSOFT:
+                outlook_service = self._get_outlook_service()
+                if not outlook_service:
+                    return ''
+                if (getattr(self, 'use_restricted_calendar', False) and getattr(service_connection, 'restricted_calendar_id', '')):
+                    return service_connection.restricted_calendar_id
+                return outlook_service.get_calendar_id(service_connection) or ''
             oauth_service = self._get_oauth_service()
             if not oauth_service:
                 return 'primary'
-            
-            # Check for restricted calendar (for public bookings)
-            if (getattr(self, 'use_restricted_calendar', False) and 
-                getattr(service_connection, 'restricted_calendar_id', '')):
+            if (getattr(self, 'use_restricted_calendar', False) and getattr(service_connection, 'restricted_calendar_id', '')):
                 return service_connection.restricted_calendar_id
-            
             return oauth_service.get_calendar_id(service_connection)
         except Exception as e:
             logger.error(f"Failed to resolve calendar ID: {e}", exc_info=True)
-            return 'primary'
+            return 'primary' if getattr(service_connection, 'provider', None) == ServiceConnection.PROVIDER_GOOGLE else ''
     
     def _to_rfc3339(self, dt: datetime) -> str:
         """
@@ -758,33 +771,38 @@ class CalendarTool(BaseTool):
             logger.debug(f"✅ Cache HIT for {start_time} - {end_time}: {cached_result}")
             return cached_result
         
-        logger.debug(f"❌ Cache MISS for {start_time} - {end_time}, checking Google Calendar...")
-        
-        oauth_service = self._get_oauth_service()
-        if not oauth_service:
-            result = not self._check_overlap_in_database(start_time, end_time)
-            cache.set(cache_key, result, timeout=60)
-            return result
-        
+        logger.debug(f"Cache MISS for {start_time} - {end_time}, checking calendar...")
         try:
-            calendar_service = oauth_service.get_calendar_service(service_connection)
-            calendar_id = self._resolve_calendar_id(service_connection)
-            
             if django_timezone.is_naive(start_time):
                 start_time = django_timezone.make_aware(start_time)
             if django_timezone.is_naive(end_time):
                 end_time = django_timezone.make_aware(end_time)
-            
             start_time_utc = start_time.astimezone(dt_timezone.utc)
             end_time_utc = end_time.astimezone(dt_timezone.utc)
-            
-            time_min = start_time_utc.strftime('%Y-%m-%dT%H:%M:%SZ')
-            time_max = end_time_utc.strftime('%Y-%m-%dT%H:%M:%SZ')
-            
-            # Query with small buffer to catch overlapping events
             buffer_start = start_time_utc - timedelta(minutes=1)
             buffer_end = end_time_utc + timedelta(minutes=1)
-            
+        except Exception as e:
+            logger.warning(f"Failed to prepare time range: {e}")
+            result = not self._check_overlap_in_database(start_time, end_time)
+            cache.set(cache_key, result, timeout=60)
+            return result
+
+        if service_connection.provider == ServiceConnection.PROVIDER_MICROSOFT:
+            outlook_service = self._get_outlook_service()
+            if not outlook_service:
+                result = not self._check_overlap_in_database(start_time, end_time)
+                cache.set(cache_key, result, timeout=60)
+                return result
+            events = self._list_outlook_events(service_connection, buffer_start, buffer_end)
+            logger.info(f"Outlook returned {len(events)} event(s) in time range")
+        else:
+            oauth_service = self._get_oauth_service()
+            if not oauth_service:
+                result = not self._check_overlap_in_database(start_time, end_time)
+                cache.set(cache_key, result, timeout=60)
+                return result
+            calendar_service = oauth_service.get_calendar_service(service_connection)
+            calendar_id = self._resolve_calendar_id(service_connection)
             events_result = calendar_service.events().list(
                 calendarId=calendar_id,
                 timeMin=buffer_start.strftime('%Y-%m-%dT%H:%M:%SZ'),
@@ -792,9 +810,10 @@ class CalendarTool(BaseTool):
                 singleEvents=True,
                 orderBy='startTime',
             ).execute()
-            
             events = events_result.get('items', [])
-            logger.info(f"✓ Google Calendar returned {len(events)} event(s) in time range")
+            logger.info(f"Google Calendar returned {len(events)} event(s) in time range")
+
+        try:
             
             if len(events) == 0:
                 is_available = True
@@ -1215,6 +1234,85 @@ class CalendarTool(BaseTool):
         except Exception as e:
             logger.error(f"Failed to delete Google Calendar event {google_event_id}: {e}", exc_info=True)
             return False
+
+    def _list_outlook_events(self, service_connection: ServiceConnection, time_min: datetime, time_max: datetime) -> List[Dict[str, Any]]:
+        """List Outlook calendar events in range; returns normalized list (same shape as Google items)."""
+        try:
+            outlook_service = self._get_outlook_service()
+            if not outlook_service:
+                return []
+            client = outlook_service.get_calendar_service(service_connection)
+            cal_id = self._resolve_calendar_id(service_connection) or None
+            raw = client.list_events(time_min, time_max, calendar_id=cal_id)
+            events = []
+            for ev in raw:
+                start_info = ev.get('start') or {}
+                end_info = ev.get('end') or {}
+                start_str = start_info.get('dateTime') or start_info.get('date')
+                end_str = end_info.get('dateTime') or end_info.get('date')
+                if not start_str or not end_str:
+                    continue
+                events.append({
+                    'id': ev.get('id'),
+                    'summary': ev.get('subject') or 'Untitled',
+                    'description': ev.get('bodyPreview', ''),
+                    'start': {'dateTime': start_str, 'date': start_str},
+                    'end': {'dateTime': end_str, 'date': end_str},
+                    'attendees': [{'email': (a.get('emailAddress') or {}).get('address', '')} for a in (ev.get('attendees') or [])],
+                    'organizer': ev.get('organizer'),
+                    'htmlLink': None,
+                    'hangoutLink': None,
+                })
+            return events
+        except Exception as e:
+            logger.error(f"Outlook list_events failed: {e}", exc_info=True)
+            return []
+
+    def _create_outlook_calendar_event(
+        self,
+        service_connection: ServiceConnection,
+        title: str,
+        description: str,
+        start_time: datetime,
+        end_time: datetime,
+        attendee_email: str | None,
+    ) -> Dict[str, Any] | None:
+        """Create Outlook calendar event. Returns dict with event_id, meet_link (None), html_link (None)."""
+        try:
+            outlook_service = self._get_outlook_service()
+            if not outlook_service:
+                raise Exception("Outlook OAuth service not available")
+            client = outlook_service.get_calendar_service(service_connection)
+            cal_id = self._resolve_calendar_id(service_connection) or None
+            attendees = [attendee_email] if attendee_email else []
+            created = client.create_event(
+                subject=title,
+                start=start_time,
+                end=end_time,
+                body=description or '',
+                attendees=attendees,
+                calendar_id=cal_id if cal_id else None,
+            )
+            event_id = created.get('id')
+            if not event_id:
+                raise ValueError("Outlook API did not return an event ID")
+            return {'event_id': event_id, 'meet_link': None, 'html_link': None}
+        except Exception as e:
+            logger.error(f"Failed to create Outlook event: {e}", exc_info=True)
+            raise
+
+    def _delete_outlook_calendar_event(self, service_connection: ServiceConnection, event_id: str) -> bool:
+        """Delete an Outlook calendar event by id."""
+        try:
+            outlook_service = self._get_outlook_service()
+            if not outlook_service:
+                return False
+            client = outlook_service.get_calendar_service(service_connection)
+            cal_id = self._resolve_calendar_id(service_connection) or None
+            return client.delete_event(event_id, calendar_id=cal_id if cal_id else None)
+        except Exception as e:
+            logger.error(f"Failed to delete Outlook event {event_id}: {e}", exc_info=True)
+            return False
     
     def book_event(
         self,
@@ -1329,25 +1427,34 @@ class CalendarTool(BaseTool):
             user_tz = self._get_user_timezone()
             tz_str = user_tz.zone
             
-            # Create Google Calendar event
-            google_event = self._create_google_calendar_event(
-                service_connection=service_connection,
-                title=title,
-                description=description,
-                start_time=start_time,
-                end_time=end_time,
-                attendee_email=contact_email,
-                tz_str=tz_str,
-            )
-            
-            if not google_event:
-                return {
-                    "success": False,
-                    "error": "google_calendar_failed",
-                    "message": "Failed to create event in Google Calendar",
-                }
-            
-            # Create database record
+            if service_connection.provider == ServiceConnection.PROVIDER_MICROSOFT:
+                created_event = self._create_outlook_calendar_event(
+                    service_connection=service_connection,
+                    title=title,
+                    description=description,
+                    start_time=start_time,
+                    end_time=end_time,
+                    attendee_email=contact_email,
+                )
+                if not created_event:
+                    return {"success": False, "error": "outlook_calendar_failed", "message": "Failed to create event in Outlook Calendar"}
+                provider_key = "outlook"
+                delete_fn = lambda c, eid: self._delete_outlook_calendar_event(c, eid)
+            else:
+                created_event = self._create_google_calendar_event(
+                    service_connection=service_connection,
+                    title=title,
+                    description=description,
+                    start_time=start_time,
+                    end_time=end_time,
+                    attendee_email=contact_email,
+                    tz_str=tz_str,
+                )
+                if not created_event:
+                    return {"success": False, "error": "google_calendar_failed", "message": "Failed to create event in Google Calendar"}
+                provider_key = "google"
+                delete_fn = lambda c, eid: self._delete_google_calendar_event(c, eid)
+
             try:
                 with transaction.atomic():
                     calendar_event = CalendarEvent.objects.create(
@@ -1358,39 +1465,23 @@ class CalendarTool(BaseTool):
                         end_at=end_time,
                         timezone=tz_str,
                         status=CalendarEvent.STATUS_SCHEDULED,
-                        external_id=google_event['event_id'],
+                        external_id=created_event['event_id'],
                         organizer_email=service_connection.service_account_id or "",
-                        location=google_event.get('meet_link', ''),
-                        attendees=[{
-                            "email": contact_email,
-                            "name": contact_name,
-                            "responseStatus": "needsAction"
-                        }],
+                        location=created_event.get('meet_link', ''),
+                        attendees=[{"email": contact_email, "name": contact_name, "responseStatus": "needsAction"}],
                         purpose=meeting_purpose,
                         metadata={
-                            "html_link": google_event.get('html_link'),
-                            "meet_link": google_event.get('meet_link'),
+                            "html_link": created_event.get('html_link'),
+                            "meet_link": created_event.get('meet_link'),
                             "calendar_id": self._resolve_calendar_id(service_connection),
-                            "provider": "google",
+                            "provider": provider_key,
                         },
                     )
-                    
-                    # Note: Contact information is already stored in the attendees JSONField
-                    # No need to link via ManyToMany relationship
-                    
-                    logger.info(f"✅ Created CalendarEvent record: {calendar_event.id}")
-            
+                    logger.info(f"Created CalendarEvent record: {calendar_event.id}")
             except Exception as db_error:
-                logger.error(f"Failed to create database record, rolling back Google Calendar event: {db_error}", exc_info=True)
-                
-                # Rollback: delete Google Calendar event
-                self._delete_google_calendar_event(service_connection, google_event['event_id'])
-                
-                return {
-                    "success": False,
-                    "error": "database_failed",
-                    "message": "Failed to save event to database",
-                }
+                logger.error(f"Failed to create database record, rolling back calendar event: {db_error}", exc_info=True)
+                delete_fn(service_connection, created_event['event_id'])
+                return {"success": False, "error": "database_failed", "message": "Failed to save event to database"}
             
             # Invalidate cache
             self._invalidate_cache()
@@ -1411,29 +1502,29 @@ class CalendarTool(BaseTool):
             
             # Format response
             formatted_start = self._format_time_for_user(start_time)
-            meet_link = google_event.get('meet_link') or calendar_event.metadata.get('meet_link', '')
-            
+            meet_link = created_event.get('meet_link') or calendar_event.metadata.get('meet_link', '')
+            external_id = created_event['event_id']
+
             return {
                 "success": True,
                 "event_id": str(calendar_event.id),
-                "google_event_id": google_event['event_id'],
+                "google_event_id": external_id,
+                "external_event_id": external_id,
                 "title": title,
                 "start_time": formatted_start,
-                "formatted_start_time": formatted_start,  # Also include for compatibility
+                "formatted_start_time": formatted_start,
                 "start_time_iso": start_time.isoformat(),
                 "end_time_iso": end_time.isoformat(),
                 "duration_minutes": duration_minutes,
                 "meet_link": meet_link,
-                "html_link": google_event.get('html_link') or calendar_event.metadata.get('html_link', ''),
-                "attendee": {
-                    "name": contact_name,
-                    "email": contact_email,
-                },
+                "html_link": created_event.get('html_link') or calendar_event.metadata.get('html_link', ''),
+                "attendee": {"name": contact_name, "email": contact_email},
                 "conflict_analysis": conflict_analysis,
                 "message": f"Meeting booked successfully for {formatted_start}",
                 "meeting_details": {
                     "event_id": str(calendar_event.id),
-                    "google_event_id": google_event['event_id'],
+                    "google_event_id": external_id,
+                    "external_event_id": external_id,
                     "formatted_start_time": formatted_start,
                     "duration_minutes": duration_minutes,
                     "meet_link": meet_link,
@@ -1480,20 +1571,23 @@ class CalendarTool(BaseTool):
                 warning=error_message
             )
         
-        oauth_service = self._get_oauth_service()
-        if not oauth_service:
-            return self._list_events_from_database(
-                start_utc, end_utc,
-                warning="OAuth service not configured"
-            )
-        
-        try:
+        user_tz = self._get_user_timezone()
+        events_list = []
+        external_event_ids = set()
+
+        if service_connection.provider == ServiceConnection.PROVIDER_MICROSOFT:
+            outlook_service = self._get_outlook_service()
+            if not outlook_service:
+                return self._list_events_from_database(start_utc, end_utc, warning="Outlook OAuth not configured")
+            events = self._list_outlook_events(service_connection, start_utc, end_utc)
+        else:
+            oauth_service = self._get_oauth_service()
+            if not oauth_service:
+                return self._list_events_from_database(start_utc, end_utc, warning="OAuth service not configured")
             calendar_service = oauth_service.get_calendar_service(service_connection)
             calendar_id = self._resolve_calendar_id(service_connection)
-            
             time_min = start_utc.strftime('%Y-%m-%dT%H:%M:%SZ')
             time_max = end_utc.strftime('%Y-%m-%dT%H:%M:%SZ')
-            
             events_result = calendar_service.events().list(
                 calendarId=calendar_id,
                 timeMin=time_min,
@@ -1502,12 +1596,9 @@ class CalendarTool(BaseTool):
                 orderBy='startTime',
                 maxResults=100,
             ).execute()
-            
             events = events_result.get('items', [])
-            user_tz = self._get_user_timezone()
-            events_list = []
-            google_event_ids = set()  # Track Google Calendar event IDs for deduplication
-            
+
+        try:
             for event in events:
                 start_info = event.get('start', {})
                 end_info = event.get('end', {})
@@ -1536,11 +1627,11 @@ class CalendarTool(BaseTool):
                                 attendees.append(attendee['email'])
                         
                         event_id = event.get('id')
-                        google_event_ids.add(event_id)
-                        
+                        external_event_ids.add(event_id)
+                        is_outlook = service_connection.provider == ServiceConnection.PROVIDER_MICROSOFT
                         events_list.append({
                             "id": event_id,
-                            "external_id": event_id,  # Store for deduplication
+                            "external_id": event_id,
                             "title": event.get('summary', 'Untitled'),
                             "description": event.get('description', ''),
                             "start_time": evt_start_local.strftime("%Y-%m-%d %I:%M %p"),
@@ -1550,8 +1641,8 @@ class CalendarTool(BaseTool):
                             "timezone": user_tz.zone,
                             "attendees": attendees,
                             "html_link": event.get('htmlLink'),
-                            "meet_link": event.get('hangoutLink') or event.get('conferenceData', {}).get('entryPoints', [{}])[0].get('uri'),
-                            "source": "google_calendar",
+                            "meet_link": event.get('hangoutLink') or (event.get('conferenceData', {}).get('entryPoints', [{}])[0].get('uri') if not is_outlook else None),
+                            "source": "outlook_calendar" if is_outlook else "google_calendar",
                         })
                     except Exception as e:
                         logger.warning(f"Failed to parse event: {e}")
@@ -1571,8 +1662,7 @@ class CalendarTool(BaseTool):
                 ).order_by("start_at")
 
                 for event in db_events_qs:
-                    # Skip if this event is already in the list (matched by external_id)
-                    if event.external_id and event.external_id in google_event_ids:
+                    if event.external_id and event.external_id in external_event_ids:
                         continue
                     
                     # Add database-only events
@@ -1608,7 +1698,7 @@ class CalendarTool(BaseTool):
             }
             
         except Exception as e:
-            logger.error(f"Failed to list events from Google Calendar: {e}", exc_info=True)
+            logger.error(f"Failed to list events from calendar: {e}", exc_info=True)
             return self._list_events_from_database(
                 start_utc, end_utc,
                 error=str(e)
