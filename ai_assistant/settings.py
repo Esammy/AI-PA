@@ -346,6 +346,17 @@ if not env('REDIS_URL', default=''):
         'LOCATION': 'unique-snowflake',
     }
 
+# Celery: broker from CELERY_BROKER_URL or derive from REDIS_URL with DB 2
+import re
+_redis_url = env('REDIS_URL', default='redis://127.0.0.1:6379/1').strip()
+_celery_broker_default = re.sub(r'/\d+$', '/2', _redis_url) if _redis_url else 'redis://127.0.0.1:6379/2'
+CELERY_BROKER_URL = env('CELERY_BROKER_URL', default=_celery_broker_default).strip() or _celery_broker_default
+CELERY_RESULT_BACKEND = env('CELERY_RESULT_BACKEND', default='').strip() or None
+CELERY_ACCEPT_CONTENT = ['json']
+CELERY_TASK_SERIALIZER = 'json'
+CELERY_RESULT_SERIALIZER = 'json'
+CELERY_TIMEZONE = 'UTC'
+
 # Cookie domain configuration: prefer explicit PRODUCTION_COOKIE_DOMAIN when provided
 logger = logging.getLogger(__name__)
 COOKIE_DOMAIN_OVERRIDE = env('PRODUCTION_COOKIE_DOMAIN', default='').strip() or None
