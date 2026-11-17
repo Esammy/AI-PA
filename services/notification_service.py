@@ -14,7 +14,13 @@ from django.core.mail import send_mail
 from django.utils import timezone
 
 from llm.factory import LLMProviderFactory
-from tenancy.models import CalendarEvent, ScheduledNotification, TenantPreference
+from tenancy.models import (
+    CalendarEvent,
+    ScheduledNotification,
+    TenantPreference,
+    Task,
+    TenantUser,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -142,7 +148,8 @@ class NotificationService:
             try:
                 if notification.channel == ScheduledNotification.CHANNEL_EMAIL:
                     self._send_email_notification(notification)
-                # Add other channels (WhatsApp, Slack) here as needed
+                elif notification.channel == ScheduledNotification.CHANNEL_WHATSAPP:
+                    self._send_whatsapp_notification(notification)
                 
                 notification.sent = True
                 notification.sent_at = timezone.now()
@@ -173,6 +180,83 @@ class NotificationService:
             recipient_list=[recipient_email],
             fail_silently=False,
         )
+
+    def _send_whatsapp_notification(self, notification: ScheduledNotification):
+        """
+        Send notification via WhatsApp. For task reminders: run Boss graph to get
+        reminder text, send to tenant owner's phone, mark task reminder_sent.
+        """
+        if notification.notification_type == ScheduledNotification.NOTIFICATION_TASK_REMINDER:
+            self._send_task_reminder_whatsapp(notification)
+            return
+        # Other WhatsApp notification types: use content as message body
+        to_number = self._get_owner_whatsapp_number()
+        if not to_number:
+            logger.warning(f"No WhatsApp number for tenant {self.tenant.id}, skipping notification")
+            return
+        from services.notifications import WhatsAppService
+        svc = WhatsAppService()
+        svc.send_message(to_number=to_number, message=notification.content or notification.subject or "Notification")
+
+    def _get_owner_whatsapp_number(self) -> str | None:
+        """Get tenant owner's WhatsApp number (E.164)."""
+        owner = TenantUser.objects.filter(
+            tenant=self.tenant,
+            role=TenantUser.ROLE_OWNER,
+            is_active=True,
+        ).first()
+        if not owner or not owner.phone_number or not owner.phone_number.strip():
+            return None
+        return owner.phone_number.strip()
+
+    def _send_task_reminder_whatsapp(self, notification: ScheduledNotification):
+        """Load task, run Boss graph for reminder text, send via WhatsApp, mark task.reminder_sent."""
+        task_id = (notification.metadata or {}).get("task_id")
+        if not task_id:
+            logger.warning(f"Task reminder notification {notification.id} has no task_id in metadata")
+            return
+        try:
+            task = Task.objects.for_tenant(self.tenant).get(id=task_id)
+        except Task.DoesNotExist:
+            logger.warning(f"Task {task_id} not found for reminder notification {notification.id}")
+            return
+        if task.status != Task.STATUS_SCHEDULED or task.reminder_sent:
+            logger.info(f"Task {task_id} not scheduled or already reminded, skipping")
+            return
+        synthetic_message = (
+            f"Remind the user: their scheduled task '{task.title}' is due now. Notes: {task.notes or 'None'}."
+        )
+        try:
+            from agents.langgraph.graph import create_boss_chat_graph
+            from agents.langgraph.state import initialize_state
+            initial_state = initialize_state(
+                user_message=synthetic_message,
+                conversation_id=None,
+                tenant=self.tenant,
+            )
+            graph = create_boss_chat_graph(self.tenant)
+            final_state = graph.run(initial_state)
+            response_text = (final_state.get("final_response") or "").strip()
+            if not response_text:
+                response_text = f"It's time for: {task.title}"
+        except Exception as e:
+            logger.error(f"Boss graph failed for task reminder: {e}", exc_info=True)
+            response_text = f"It's time for: {task.title}"
+        to_number = self._get_owner_whatsapp_number()
+        if not to_number:
+            logger.warning(f"No WhatsApp number for tenant {self.tenant.id}, sending task reminder via email fallback")
+            notification.channel = ScheduledNotification.CHANNEL_EMAIL
+            notification.content = response_text
+            notification.subject = f"Task reminder: {task.title}"
+            self._send_email_notification(notification)
+        else:
+            from services.notifications import WhatsAppService
+            svc = WhatsAppService()
+            result = svc.send_message(to_number=to_number, message=response_text)
+            if not result.get("success"):
+                logger.warning(f"WhatsApp send failed for task reminder: {result.get('error', 'unknown')}")
+        task.reminder_sent = True
+        task.save(update_fields=["reminder_sent"])
 
 
 class DailySummaryService:

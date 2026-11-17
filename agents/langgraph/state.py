@@ -25,7 +25,7 @@ class BossChatState(TypedDict, total=False):
     user_message: str
     
     # Conversation context
-    conversation_history: List[Dict[str, str]]  # Last 10-15 messages
+    conversation_history: List[Dict[str, str]]  # Last 50 messages
     conversation_id: Optional[str]
     
     # Orchestration
@@ -93,9 +93,9 @@ def initialize_state(
                 id=conversation_id
             )
             
-            # Load last 10-15 messages
+            # Load last 50 messages
             if hasattr(conversation, "messages") and conversation.messages:
-                messages = conversation.messages[-15:]  # Last 15 messages
+                messages = conversation.messages[-50:]  # Last 50 messages
                 state["conversation_history"] = [
                     {
                         "role": msg.get("role", "user"),
@@ -109,7 +109,7 @@ def initialize_state(
                 transcript = (conversation.transcript or "").strip()
                 if transcript:
                     messages = []
-                    for part in transcript.split("\n\n")[-15:]:
+                    for part in transcript.split("\n\n")[-50:]:
                         part = part.strip()
                         if part.startswith("User:"):
                             content = part[5:].strip()

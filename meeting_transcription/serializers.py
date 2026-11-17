@@ -40,6 +40,8 @@ class MeetingSerializer(serializers.ModelSerializer):
             'ended_at',
             'final_transcript',
             'transcript',  # Computed field that falls back to segments
+            'formatted_transcript',  # LLM-enhanced transcript
+            'summary_transcript',  # LLM-generated summary
             'assemblyai_session_id',
             'metadata',
             'segments',

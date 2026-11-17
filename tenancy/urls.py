@@ -15,6 +15,8 @@ from .views import (
     DashboardView,
     SlugAvailabilityView,
 )
+from .task_views import TaskListCreateView, TaskDetailView
+from .notification_views import NotificationListView, NotificationMarkSeenView
 
 app_name = 'tenancy'
 
@@ -29,6 +31,12 @@ urlpatterns = [
     path('check-slug/', SlugAvailabilityView.as_view(), name='check-slug'),
     # Phase 6: Dashboard
     path('dashboard/', DashboardView.as_view(), name='dashboard'),
+    # Task Reminder System
+    path('tasks/', TaskListCreateView.as_view(), name='task-list-create'),
+    path('tasks/<uuid:pk>/', TaskDetailView.as_view(), name='task-detail'),
+    # In-app notification center
+    path('notifications/', NotificationListView.as_view(), name='notification-list'),
+    path('notifications/seen/', NotificationMarkSeenView.as_view(), name='notification-mark-seen'),
 ]
 
 # ============================================================================

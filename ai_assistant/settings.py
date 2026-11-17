@@ -346,6 +346,17 @@ if not env('REDIS_URL', default=''):
         'LOCATION': 'unique-snowflake',
     }
 
+# Celery: broker from CELERY_BROKER_URL or derive from REDIS_URL with DB 2
+import re
+_redis_url = env('REDIS_URL', default='redis://127.0.0.1:6379/1').strip()
+_celery_broker_default = re.sub(r'/\d+$', '/2', _redis_url) if _redis_url else 'redis://127.0.0.1:6379/2'
+CELERY_BROKER_URL = env('CELERY_BROKER_URL', default=_celery_broker_default).strip() or _celery_broker_default
+CELERY_RESULT_BACKEND = env('CELERY_RESULT_BACKEND', default='').strip() or None
+CELERY_ACCEPT_CONTENT = ['json']
+CELERY_TASK_SERIALIZER = 'json'
+CELERY_RESULT_SERIALIZER = 'json'
+CELERY_TIMEZONE = 'UTC'
+
 # Cookie domain configuration: prefer explicit PRODUCTION_COOKIE_DOMAIN when provided
 logger = logging.getLogger(__name__)
 COOKIE_DOMAIN_OVERRIDE = env('PRODUCTION_COOKIE_DOMAIN', default='').strip() or None
@@ -514,6 +525,10 @@ STATICFILES_DIRS = [
 # Where static files are collected for production
 STATIC_ROOT = BASE_DIR / 'staticfiles'
 
+# Media files (user uploads) - use /media/ so urlpatterns do not catch /ws/ or other paths
+MEDIA_URL = '/media/'
+MEDIA_ROOT = BASE_DIR / 'media'
+
 # Email backend - use SMTP in production, console in development
 if DEBUG:
     EMAIL_BACKEND = 'django.core.mail.backends.console.EmailBackend'
@@ -544,6 +559,11 @@ if DEBUG:
 else:
     GOOGLE_OAUTH_REDIRECT_URI = (env('GOOGLE_OAUTH_REDIRECT_URI', default='https://44.200.17.84/api/v1/services/calendar/google/callback/')).strip()
 
+# Microsoft Outlook OAuth2 (Graph API)
+OUTLOOK_CLIENT_ID = (env('OUTLOOK_CLIENT_ID', default=os.environ.get('OUTLOOK_CLIENT_ID', '')) or '').strip()
+OUTLOOK_CLIENT_SECRET = (env('OUTLOOK_CLIENT_SECRET', default=os.environ.get('OUTLOOK_CLIENT_SECRET', '')) or '').strip()
+OUTLOOK_REDIRECT_URI = (env('OUTLOOK_REDIRECT_URI', default=os.environ.get('OUTLOOK_REDIRECT_URI', 'http://localhost:8000/api/v1/services/calendar/outlook/callback/')) or 'http://localhost:8000/api/v1/services/calendar/outlook/callback/').strip()
+
 # OAuth Redirect URL Whitelist (for security)
 # URLs in this list are allowed as redirect_url in OAuth state parameter
 if DEBUG:
@@ -560,6 +580,13 @@ else:
     if vercel_domain:
         production_whitelist.append(f'https://{vercel_domain}')
     OAUTH_REDIRECT_URL_WHITELIST = env.list('OAUTH_REDIRECT_URL_WHITELIST', default=production_whitelist)
+
+# Twilio Configuration
+TWILIO_ACCOUNT_SID = env('TWILIO_ACCOUNT_SID', default='').strip()
+TWILIO_AUTH_TOKEN = env('TWILIO_AUTH_TOKEN', default='').strip()
+TWILIO_WHATSAPP_FROM = env('TWILIO_WHATSAPP_FROM', default='whatsapp:+14155238886').strip()
+# Optional: valid HTTPS URL to override account default StatusCallback (avoids 21609 when account has "none")
+TWILIO_STATUS_CALLBACK = env('TWILIO_STATUS_CALLBACK', default='').strip() or None
 
 # Encrypted Model Fields Configuration
 # django-encrypted-model-fields uses FIELD_ENCRYPTION_KEY setting
@@ -720,18 +747,18 @@ LOGGING = {
             'propagate': False,
         },
         'django.db.backends': {
-            'handlers': ['console_debug'],
+            'handlers': ['file'],
             'level': 'DEBUG' if DEBUG else 'INFO',
             'propagate': False,
         },
         'agents': {
             'handlers': ['console', 'file'],
-            'level': 'DEBUG' if DEBUG else 'INFO',
+            'level': 'WARNING',
             'propagate': False,
         },
         'tenancy': {
             'handlers': ['console', 'file'],
-            'level': 'DEBUG' if DEBUG else 'INFO',
+            'level': 'WARNING',
             'propagate': False,
         },
         'auth_accounts': {
@@ -751,7 +778,27 @@ LOGGING = {
         },
         'agents.langgraph': {
             'handlers': ['console', 'file'],
-            'level': 'DEBUG' if DEBUG else 'INFO',
+            'level': 'WARNING',
+            'propagate': False,
+        },
+        'dashboard': {
+            'handlers': ['console', 'file'],
+            'level': 'WARNING',
+            'propagate': False,
+        },
+        'llm': {
+            'handlers': ['console', 'file'],
+            'level': 'WARNING',
+            'propagate': False,
+        },
+        'httpx': {
+            'handlers': ['file'],
+            'level': 'WARNING',
+            'propagate': False,
+        },
+        'twilio': {
+            'handlers': ['file'],
+            'level': 'WARNING',
             'propagate': False,
         },
     },

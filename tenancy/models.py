@@ -322,6 +322,17 @@ class TenantUser(TenantAwareModel):
     role = models.CharField(max_length=32, choices=ROLE_CHOICES, default=ROLE_MEMBER)
     is_active = models.BooleanField(default=True)
     metadata = models.JSONField(default=dict, blank=True)
+    phone_number = models.CharField(
+        max_length=20,
+        blank=True,
+        db_index=True,
+        help_text="User's WhatsApp phone number (E.164 format, e.g., +2349052811299)",
+    )
+    last_notifications_seen_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        help_text="When the user last opened the notification panel or marked notifications as read.",
+    )
 
     objects: TenantScopedManager = TenantScopedManager()
 
@@ -697,11 +708,13 @@ class Conversation(TenantAwareModel):
     CHANNEL_EMAIL = "email"
     CHANNEL_CHAT = "chat"
     CHANNEL_WEBHOOK = "webhook"
+    CHANNEL_WHATSAPP = "whatsapp"
     CHANNEL_CHOICES = [
         (CHANNEL_VOICE, "Voice"),
         (CHANNEL_EMAIL, "Email"),
         (CHANNEL_CHAT, "Chat"),
         (CHANNEL_WEBHOOK, "Webhook"),
+        (CHANNEL_WHATSAPP, "WhatsApp"),
     ]
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
@@ -731,6 +744,16 @@ class Conversation(TenantAwareModel):
         choices=ROLE_CHOICES,
         default=ROLE_PUBLIC_ASSISTANT,
         help_text="Which assistant handled this conversation.",
+    )
+    whatsapp_phone_number = models.CharField(
+        max_length=20,
+        blank=True,
+        help_text="Customer's WhatsApp phone number (E.164 format, e.g., +2348012345678)"
+    )
+    whatsapp_message_sid = models.CharField(
+        max_length=255,
+        blank=True,
+        help_text="Twilio message SID for tracking"
     )
 
     objects: TenantScopedManager = TenantScopedManager()
@@ -877,6 +900,7 @@ class ScheduledNotification(TenantAwareModel):
     NOTIFICATION_FOLLOW_UP = "follow_up"
     NOTIFICATION_WELLNESS = "wellness"
     NOTIFICATION_FOCUS_TIME = "focus_time"
+    NOTIFICATION_TASK_REMINDER = "task_reminder"
     
     NOTIFICATION_CHOICES = [
         (NOTIFICATION_MEETING_REMINDER, "Meeting Reminder"),
@@ -884,6 +908,7 @@ class ScheduledNotification(TenantAwareModel):
         (NOTIFICATION_FOLLOW_UP, "Follow-up"),
         (NOTIFICATION_WELLNESS, "Wellness"),
         (NOTIFICATION_FOCUS_TIME, "Focus Time"),
+        (NOTIFICATION_TASK_REMINDER, "Task Reminder"),
     ]
     
     CHANNEL_EMAIL = "email"
@@ -926,6 +951,46 @@ class ScheduledNotification(TenantAwareModel):
     
     def __str__(self) -> str:
         return f"{self.notification_type} for {self.tenant.name} at {self.scheduled_time}"
+
+
+class Task(TenantAwareModel):
+    """
+    User task for day ordering and reminders.
+    When scheduled_at is reached, a reminder is sent via WhatsApp (ScheduledNotification).
+    """
+    STATUS_SCHEDULED = "scheduled"
+    STATUS_COMPLETED = "completed"
+    STATUS_CANCELLED = "cancelled"
+    
+    STATUS_CHOICES = [
+        (STATUS_SCHEDULED, "Scheduled"),
+        (STATUS_COMPLETED, "Completed"),
+        (STATUS_CANCELLED, "Cancelled"),
+    ]
+    
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    title = models.CharField(max_length=255)
+    scheduled_at = models.DateTimeField(help_text="When the task is due (UTC)")
+    notes = models.TextField(blank=True)
+    status = models.CharField(
+        max_length=20,
+        choices=STATUS_CHOICES,
+        default=STATUS_SCHEDULED,
+    )
+    reminder_sent = models.BooleanField(default=False)
+    
+    objects: TenantScopedManager = TenantScopedManager()
+    
+    class Meta:
+        db_table = "tenancy_task"
+        indexes = [
+            models.Index(fields=("tenant", "scheduled_at")),
+            models.Index(fields=("tenant", "status")),
+        ]
+        ordering = ["scheduled_at"]
+    
+    def __str__(self) -> str:
+        return f"{self.title} at {self.scheduled_at}"
 
 
 class AgentExecution(TenantAwareModel):

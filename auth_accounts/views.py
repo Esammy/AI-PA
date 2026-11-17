@@ -65,6 +65,7 @@ class SignUpView(APIView):
         full_name = (payload.pop('full_name', '') or '').strip()
         company_name = (payload.pop('company_name', '') or '').strip()
         desired_slug = (payload.pop('desired_slug', '') or '').strip()
+        phone_number = (payload.pop('phone_number', '') or '').strip()
         legacy_metadata_slug = (user_metadata.pop('desired_slug', '') or '').strip()
         email = payload['email']
 
@@ -125,6 +126,7 @@ class SignUpView(APIView):
                     full_name=user_metadata.get('full_name', ''),
                     role=TenantUser.ROLE_OWNER,
                     is_active=True,
+                    phone_number=phone_number,
                 )
                 
         except Exception as e:
@@ -494,6 +496,15 @@ class UserView(APIView):
             response = supabase_admin.auth.admin.update_user_by_id(user_id, attributes)
         except Exception:
             return Response({'detail': 'Failed to update user'}, status=status.HTTP_400_BAD_REQUEST)
+
+        # Update TenantUser.phone_number for WhatsApp integration
+        if 'phone_number' in serializer.validated_data:
+            try:
+                tenant_user = TenantUser.objects.get(auth_user_id=uuid.UUID(user_id), is_active=True)
+                tenant_user.phone_number = (serializer.validated_data['phone_number'] or '').strip()
+                tenant_user.save()
+            except TenantUser.DoesNotExist:
+                pass  # User may not have tenant_user in some edge cases
 
         return Response({'user': response.user.model_dump()})
 

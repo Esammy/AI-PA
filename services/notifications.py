@@ -56,12 +56,15 @@ class WhatsAppService:
             from twilio.rest import Client
             
             client = Client(self.account_sid, self.auth_token)
-            
-            message_obj = client.messages.create(
-                from_=self.from_number,
-                body=message,
-                to=to_number
-            )
+            create_kwargs = {
+                "from_": self.from_number,
+                "body": message,
+                "to": to_number,
+            }
+            status_callback = getattr(settings, "TWILIO_STATUS_CALLBACK", None)
+            if status_callback and isinstance(status_callback, str) and status_callback.strip().lower().startswith(("http://", "https://")):
+                create_kwargs["status_callback"] = status_callback.strip()
+            message_obj = client.messages.create(**create_kwargs)
             
             logger.info(f"WhatsApp message sent: SID={message_obj.sid}")
             

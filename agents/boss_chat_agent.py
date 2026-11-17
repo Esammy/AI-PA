@@ -149,7 +149,7 @@ class BossChatAgent(BaseAgent):
         
         return [
             {"role": msg["role"], "content": msg["content"]}
-            for msg in self.conversation.messages[-15:]  # Last 15 for context
+            for msg in self.conversation.messages[-50:]  # Last 50 for context
             if msg.get("content")
         ]
     

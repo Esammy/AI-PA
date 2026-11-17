@@ -18,6 +18,7 @@ class SignUpSerializer(serializers.Serializer):
         allow_blank=True,
         max_length=Tenant.MAX_SLUG_LENGTH,
     )
+    phone_number = serializers.CharField(required=False, allow_blank=True, max_length=20)
     metadata = serializers.DictField(required=False)
 
     def validate_desired_slug(self, value: str) -> str:
@@ -65,6 +66,7 @@ class UpdateUserSerializer(serializers.Serializer):
     password = serializers.CharField(required=False, min_length=6, write_only=True)
     metadata = serializers.DictField(required=False)
     phone = serializers.CharField(required=False)
+    phone_number = serializers.CharField(required=False, allow_blank=True, max_length=20)
 
     def validate(self, attrs):
         if not attrs:

@@ -152,6 +152,8 @@ class TenantMiddleware:
             '/api/v1/agents/',
             '/api/v1/tenancy/',
             '/api/v1/services/',
+            '/api/v1/tasks/',
+            '/api/v1/notifications/',
             '/api/chat/',
         ]
 
