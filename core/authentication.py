@@ -98,7 +98,10 @@ class SupabaseJWTAuthentication(authentication.BaseAuthentication):
     def _decode_jwt(self, token: str) -> dict:
         config = settings.SUPABASE_CONFIG
         jwt_secret = config.get('jwt_secret')
-        header = jwt.get_unverified_header(token)
+        try:
+            header = jwt.get_unverified_header(token)
+        except JWTError as exc:
+            raise exceptions.AuthenticationFailed('Invalid token') from exc
         try:
             if jwt_secret:
                 return jwt.decode(
