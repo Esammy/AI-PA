@@ -86,16 +86,28 @@ class Command(BaseCommand):
         """Delete a specific user by email."""
         try:
             # Find user
-            user = User.objects.get(email=email)
+            users = list(User.objects.filter(email=email)[:2])
+            if not users:
+                raise User.DoesNotExist
+            if len(users) > 1:
+                self.stdout.write(self.style.ERROR(
+                    f'Multiple users have email {email}; refusing to guess which to delete'
+                ))
+                return
+            user = users[0]
             tenant_users = TenantUser.objects.filter(user=user)
+            # Only delete tenants this user is the sole member of: deleting a
+            # tenant cascades to all of its data, including other members'.
             tenants = Tenant.objects.filter(
                 id__in=tenant_users.values_list('tenant_id', flat=True)
+            ).exclude(
+                id__in=TenantUser.objects.exclude(user=user).values_list('tenant_id', flat=True)
             )
 
             self.stdout.write(f'\nFound user: {email}')
             self.stdout.write(f'  Django User ID: {user.id}')
             self.stdout.write(f'  TenantUsers: {tenant_users.count()}')
-            self.stdout.write(f'  Tenants: {tenants.count()}')
+            self.stdout.write(f'  Tenants to delete (sole member): {tenants.count()}')
 
             if confirm:
                 with transaction.atomic():
