@@ -418,7 +418,7 @@ SUPABASE_CONFIG = {
     'anon_key': SUPABASE_KEY,  # Use SUPABASE_KEY as anon_key
     'service_role_key': SUPABASE_SERVICE_ROLE_KEY,
     'jwt_audience': env('SUPABASE_JWT_AUDIENCE', default='authenticated'),
-    'jwt_issuer': env('SUPABASE_JWT_ISSUER', default=f"{SUPABASE_URL}/auth/v1" if SUPABASE_URL else None),
+    'jwt_issuer': env('SUPABASE_JWT_ISSUER', default='').strip() or (f"{SUPABASE_URL}/auth/v1" if SUPABASE_URL else None),
     'tenant_claim': env('SUPABASE_TENANT_CLAIM', default='tenant_id'),
     'jwt_secret': env('SUPABASE_JWT_SECRET', default='').strip() or None,
     'jwks_cache_timeout': timedelta(hours=12).total_seconds(),
