@@ -519,13 +519,16 @@ class CalendarTool(BaseTool):
         now_utc = django_timezone.now()
         now_local = now_utc.astimezone(user_tz)
         
-        target_date_local = now_local + timedelta(days=days_offset)
+        # Do the day arithmetic on dates and localize() each boundary: adding
+        # timedelta / replace(hour=0) on a pytz-aware datetime keeps the old
+        # UTC offset, shifting the window by an hour across DST changes.
+        target_date_local = now_local.date() + timedelta(days=days_offset)
         
-        start_local = target_date_local.replace(
-            hour=0, minute=0, second=0, microsecond=0
+        start_local = user_tz.localize(datetime.combine(target_date_local, datetime.min.time()))
+        
+        end_local = user_tz.localize(
+            datetime.combine(target_date_local + timedelta(days=duration_days), datetime.min.time())
         )
-        
-        end_local = start_local + timedelta(days=duration_days)
         
         start_utc = start_local.astimezone(pytz.UTC)
         end_utc = end_local.astimezone(pytz.UTC)
@@ -1825,8 +1828,8 @@ class CalendarTool(BaseTool):
             user_tz = self._get_user_timezone()
             date_local = parsed_result.astimezone(user_tz)
             
-            start_local = date_local.replace(hour=0, minute=0, second=0, microsecond=0)
-            end_local = start_local + timedelta(days=1)
+            start_local = user_tz.localize(datetime.combine(date_local.date(), datetime.min.time()))
+            end_local = user_tz.localize(datetime.combine(date_local.date() + timedelta(days=1), datetime.min.time()))
             
             start_utc = start_local.astimezone(dt_timezone.utc)
             end_utc = end_local.astimezone(dt_timezone.utc)
