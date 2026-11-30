@@ -28,9 +28,17 @@ def send_task_reminder_notification(notification_id):
     if notification.notification_type != ScheduledNotification.NOTIFICATION_TASK_REMINDER:
         logger.warning("Notification %s is not a task reminder, skipping", notification_id)
         return
+    # Claim atomically so the periodic sender and this eta task can't both send it.
+    claimed = ScheduledNotification.objects.filter(
+        pk=notification.pk, sent=False,
+    ).update(sent=True, sent_at=timezone.now())
+    if not claimed:
+        logger.debug("Task reminder notification %s already claimed", notification_id)
+        return
     tenant = notification.tenant
     svc = NotificationService(tenant)
-    svc._send_task_reminder_whatsapp(notification)
-    notification.sent = True
-    notification.sent_at = timezone.now()
-    notification.save(update_fields=['sent', 'sent_at'])
+    try:
+        svc._send_task_reminder_whatsapp(notification)
+    except Exception:
+        ScheduledNotification.objects.filter(pk=notification.pk).update(sent=False, sent_at=None)
+        raise
