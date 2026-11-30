@@ -80,6 +80,10 @@ class MeetingViewSet(viewsets.ModelViewSet):
     """
     serializer_class = MeetingSerializer
     permission_classes = [IsAuthenticated, IsTenantMember]
+    # Meetings are created by the transcription WebSocket consumer. A REST
+    # POST had no perform_create, so it saved a Meeting without a tenant and
+    # failed with IntegrityError (500).
+    http_method_names = ['get', 'put', 'patch', 'delete', 'head', 'options']
     
     def get_queryset(self):
         """Filter meetings by tenant."""
