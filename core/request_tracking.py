@@ -4,12 +4,15 @@ Request ID tracking middleware for distributed tracing.
 Adds a unique request ID to each request and propagates it through
 the entire request lifecycle for easier debugging and monitoring.
 """
+import re
 import uuid
 import logging
 from django.utils.deprecation import MiddlewareMixin
 
 logger = logging.getLogger(__name__)
 
+
+_SAFE_REQUEST_ID = re.compile(r'[A-Za-z0-9._-]{1,64}')
 
 class RequestIDMiddleware(MiddlewareMixin):
     """
@@ -32,8 +35,10 @@ class RequestIDMiddleware(MiddlewareMixin):
         # Try to get request ID from header (for distributed tracing)
         request_id = request.META.get('HTTP_X_REQUEST_ID')
         
-        # Generate new ID if not provided
-        if not request_id:
+        # Accept a client-supplied ID only if it is short and safe: it is
+        # written into every log line and echoed in a response header, so
+        # arbitrary values allowed log injection / forged log entries.
+        if not request_id or not _SAFE_REQUEST_ID.fullmatch(request_id):
             request_id = str(uuid.uuid4())
         
         # Store on request object
@@ -41,9 +46,10 @@ class RequestIDMiddleware(MiddlewareMixin):
         
         # Add to logging context (thread-local)
         # This makes the request ID available to all log messages
+        # Always overwrite: threads are reused across requests, and a stale
+        # ID left behind by an earlier request would be logged otherwise.
         import threading
-        if not hasattr(threading.current_thread(), 'request_id'):
-            threading.current_thread().request_id = request_id
+        threading.current_thread().request_id = request_id
         
         return None
     
