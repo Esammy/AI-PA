@@ -35,6 +35,13 @@ from .utils import sign_oauth_state, verify_oauth_state, validate_redirect_url
 logger = logging.getLogger(__name__)
 
 
+def _redirect_with_params(redirect_url, **params):
+    """Redirect to redirect_url with URL-encoded query params, respecting an existing query string."""
+    from urllib.parse import urlencode
+    sep = '&' if '?' in redirect_url else '?'
+    return redirect(f"{redirect_url}{sep}{urlencode(params)}")
+
+
 def _bounded_int_param(request, name, default, minimum, maximum):
     """Parse an integer query param, falling back to default and clamping to [minimum, maximum]."""
     try:
@@ -360,7 +367,7 @@ def google_calendar_callback(request):
             # Neither worked - tenant doesn't exist
             logger.error(f"Tenant lookup failed for tenant_id: {tenant_id_str}")
             if redirect_url:
-                return redirect(f"{redirect_url}?success=false&error=tenant_not_found&tenant_id={tenant_id_str}")
+                return _redirect_with_params(redirect_url, success='false', error='tenant_not_found')
             return Response(
                 {
                     'error': 'Tenant not found',
@@ -375,7 +382,7 @@ def google_calendar_callback(request):
             oauth_service = GoogleOAuthService()
         except ValueError as e:
             if redirect_url:
-                return redirect(f"{redirect_url}?success=false&error=oauth_not_configured&message={str(e)}")
+                return _redirect_with_params(redirect_url, success='false', error='oauth_not_configured')
             return Response(
                 {
                     'error': 'Google OAuth not configured',
@@ -435,7 +442,7 @@ def google_calendar_callback(request):
 
         # If redirect_url provided, redirect there
         if redirect_url:
-            return redirect(f"{redirect_url}?success=true&service=google_calendar&email_connected=true")
+            return _redirect_with_params(redirect_url, success='true', service='google_calendar', email_connected='true')
         
         return Response(
             {
@@ -453,7 +460,7 @@ def google_calendar_callback(request):
         logger.error(f"Failed to handle OAuth callback: {e}", exc_info=True)
         
         if redirect_url:
-            return redirect(f"{redirect_url}?success=false&error={str(e)}")
+            return _redirect_with_params(redirect_url, success='false', error='connection_failed')
         
         return Response(
             {'error': f'Failed to connect Google Calendar: {str(e)}'},
@@ -564,14 +571,14 @@ def outlook_calendar_callback(request):
             tenant = Tenant.objects.get(id=uuid_lib.UUID(tenant_id_str))
         except (ValueError, Tenant.DoesNotExist):
             if redirect_url:
-                return redirect(f"{redirect_url}?success=false&error=tenant_not_found")
+                return _redirect_with_params(redirect_url, success='false', error='tenant_not_found')
             return Response({'error': 'Tenant not found'}, status=status.HTTP_404_NOT_FOUND)
     try:
         try:
             oauth_service = MicrosoftOAuthService()
         except ValueError as e:
             if redirect_url:
-                return redirect(f"{redirect_url}?success=false&error=oauth_not_configured&message={str(e)}")
+                return _redirect_with_params(redirect_url, success='false', error='oauth_not_configured')
             return Response({'error': 'Outlook OAuth not configured', 'message': str(e)}, status=status.HTTP_503_SERVICE_UNAVAILABLE)
         token_data = oauth_service.exchange_code_for_tokens(
             code=code,
@@ -610,7 +617,7 @@ def outlook_calendar_callback(request):
         except Exception as e:
             logger.warning(f"Failed to get Outlook calendar ID: {e}")
         if redirect_url:
-            return redirect(f"{redirect_url}?success=true&service=outlook_calendar&email_connected=true")
+            return _redirect_with_params(redirect_url, success='true', service='outlook_calendar', email_connected='true')
         return Response(
             {
                 'success': True,
@@ -625,7 +632,7 @@ def outlook_calendar_callback(request):
     except Exception as e:
         logger.error(f"Failed to handle Outlook OAuth callback: {e}", exc_info=True)
         if redirect_url:
-            return redirect(f"{redirect_url}?success=false&error={str(e)}")
+            return _redirect_with_params(redirect_url, success='false', error='connection_failed')
         return Response({'error': f'Failed to connect Outlook: {str(e)}'}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
 
