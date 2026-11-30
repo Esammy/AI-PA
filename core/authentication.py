@@ -87,6 +87,11 @@ class SupabaseJWTAuthentication(authentication.BaseAuthentication):
         user = SupabaseUser(claims=payload, tenant_id=tenant_id)
         return (user, payload)
 
+    def authenticate_header(self, request):
+        # Makes DRF answer unauthenticated requests with 401 + WWW-Authenticate
+        # instead of 403.
+        return self.keyword
+
     def _split_header(self, header: str) -> tuple[str, Optional[str]]:
         if not header:
             return '', None
