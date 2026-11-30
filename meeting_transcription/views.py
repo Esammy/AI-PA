@@ -11,6 +11,7 @@ from rest_framework import viewsets, status
 from rest_framework.decorators import action
 from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated
+from tenancy.permissions import IsTenantMember
 from rest_framework.views import APIView
 
 from .models import Meeting, TranscriptSegment
@@ -78,7 +79,7 @@ class MeetingViewSet(viewsets.ModelViewSet):
     - search: Search meetings by title or transcript content
     """
     serializer_class = MeetingSerializer
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, IsTenantMember]
     
     def get_queryset(self):
         """Filter meetings by tenant."""

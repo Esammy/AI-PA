@@ -48,6 +48,9 @@ class MeetingSerializer(serializers.ModelSerializer):
         ]
         read_only_fields = [
             'id',
+            # owner was a writable PK over *all* TenantUsers, so a PATCH could
+            # assign another tenant's user and leak their email via owner_email.
+            'owner',
             'started_at',
             'ended_at',
             'assemblyai_session_id',
