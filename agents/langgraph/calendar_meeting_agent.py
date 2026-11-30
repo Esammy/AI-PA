@@ -546,7 +546,7 @@ CRITICAL RULES:
 Recent events:
 {events_context}
 
-Respond with ONLY the JSON object, no markdown, no explanation.""".format(events_context=events_context or "No recent events")
+Respond with ONLY the JSON object, no markdown, no explanation.""".replace("{events_context}", events_context or "No recent events")  # not .format(): the template has literal JSON braces
 
         try:
             response = LLMProviderFactory.generate_with_tracking(
@@ -664,7 +664,7 @@ CRITICAL RULES:
 Recent events:
 {events_context}
 
-Respond with ONLY the JSON object, no markdown, no explanation.""".format(events_context=events_context or "No recent events")
+Respond with ONLY the JSON object, no markdown, no explanation.""".replace("{events_context}", events_context or "No recent events")  # not .format(): the template has literal JSON braces
 
         try:
             response = LLMProviderFactory.generate_with_tracking(
