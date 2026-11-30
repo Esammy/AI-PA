@@ -670,9 +670,14 @@ class ServiceDisconnectView(APIView):
                 provider=provider,
             )
 
-            # Deactivate instead of delete (for audit trail)
-            service_connection.is_active = False
-            service_connection.save()
+            # Deactivate instead of delete (for audit trail). The OAuth
+            # callback stores the same token set on every service row of this
+            # provider (e.g. Google calendar + email), so deactivate them all
+            # and clear the tokens; otherwise the sibling row keeps a live
+            # refresh token with the full combined scopes.
+            ServiceConnection.objects.for_tenant(tenant).filter(
+                provider=service_connection.provider,
+            ).update(is_active=False, access_token='', refresh_token='')
 
             return Response(
                 {
@@ -690,7 +695,7 @@ class ServiceDisconnectView(APIView):
         except Exception as e:
             logger.error(f"Failed to disconnect service: {e}", exc_info=True)
             return Response(
-                {'error': f'Failed to disconnect service: {str(e)}'},
+                {'error': 'Failed to disconnect service'},
                 status=status.HTTP_500_INTERNAL_SERVER_ERROR,
             )
 
