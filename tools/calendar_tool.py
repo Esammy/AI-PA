@@ -787,31 +787,41 @@ class CalendarTool(BaseTool):
             cache.set(cache_key, result, timeout=60)
             return result
 
-        if service_connection.provider == ServiceConnection.PROVIDER_MICROSOFT:
-            outlook_service = self._get_outlook_service()
-            if not outlook_service:
-                result = not self._check_overlap_in_database(start_time, end_time)
-                cache.set(cache_key, result, timeout=60)
-                return result
-            events = self._list_outlook_events(service_connection, buffer_start, buffer_end)
-            logger.info(f"Outlook returned {len(events)} event(s) in time range")
-        else:
-            oauth_service = self._get_oauth_service()
-            if not oauth_service:
-                result = not self._check_overlap_in_database(start_time, end_time)
-                cache.set(cache_key, result, timeout=60)
-                return result
-            calendar_service = oauth_service.get_calendar_service(service_connection)
-            calendar_id = self._resolve_calendar_id(service_connection)
-            events_result = calendar_service.events().list(
-                calendarId=calendar_id,
-                timeMin=buffer_start.strftime('%Y-%m-%dT%H:%M:%SZ'),
-                timeMax=buffer_end.strftime('%Y-%m-%dT%H:%M:%SZ'),
-                singleEvents=True,
-                orderBy='startTime',
-            ).execute()
-            events = events_result.get('items', [])
-            logger.info(f"Google Calendar returned {len(events)} event(s) in time range")
+        # Provider API calls can fail (HttpError, token refresh failure).
+        # Fall back to the local DB instead of letting the error escape, which
+        # made callers report a free slot as "not available".
+        try:
+            if service_connection.provider == ServiceConnection.PROVIDER_MICROSOFT:
+                outlook_service = self._get_outlook_service()
+                if not outlook_service:
+                    result = not self._check_overlap_in_database(start_time, end_time)
+                    cache.set(cache_key, result, timeout=60)
+                    return result
+                events = self._list_outlook_events(service_connection, buffer_start, buffer_end)
+                logger.info(f"Outlook returned {len(events)} event(s) in time range")
+            else:
+                oauth_service = self._get_oauth_service()
+                if not oauth_service:
+                    result = not self._check_overlap_in_database(start_time, end_time)
+                    cache.set(cache_key, result, timeout=60)
+                    return result
+                calendar_service = oauth_service.get_calendar_service(service_connection)
+                calendar_id = self._resolve_calendar_id(service_connection)
+                events_result = calendar_service.events().list(
+                    calendarId=calendar_id,
+                    timeMin=buffer_start.strftime('%Y-%m-%dT%H:%M:%SZ'),
+                    timeMax=buffer_end.strftime('%Y-%m-%dT%H:%M:%SZ'),
+                    singleEvents=True,
+                    orderBy='startTime',
+                ).execute()
+                events = events_result.get('items', [])
+                logger.info(f"Google Calendar returned {len(events)} event(s) in time range")
+
+        except Exception as e:
+            logger.warning(f"Calendar provider lookup failed, falling back to database: {e}")
+            result = not self._check_overlap_in_database(start_time, end_time)
+            cache.set(cache_key, result, timeout=60)
+            return result
 
         try:
             
