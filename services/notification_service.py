@@ -278,12 +278,14 @@ class DailySummaryService:
     
     def generate_daily_summary(self) -> str:
         """Generate morning summary of the day ahead."""
-        today = timezone.now().date()
+        # "Today" and day boundaries are in the tenant's timezone, not UTC.
+        tz = self.tenant.get_timezone()
+        today = timezone.localtime(timezone.now(), tz).date()
         tomorrow = today + timedelta(days=1)
         
         # Get today's meetings
-        today_start = timezone.make_aware(datetime.combine(today, datetime.min.time()))
-        today_end = timezone.make_aware(datetime.combine(today + timedelta(days=1), datetime.min.time()))
+        today_start = tz.localize(datetime.combine(today, datetime.min.time()))
+        today_end = tz.localize(datetime.combine(today + timedelta(days=1), datetime.min.time()))
         
         today_meetings = CalendarEvent.objects.filter(
             tenant=self.tenant,
@@ -293,8 +295,8 @@ class DailySummaryService:
         ).order_by('start_at')
         
         # Get tomorrow's first meeting
-        tomorrow_start = timezone.make_aware(datetime.combine(tomorrow, datetime.min.time()))
-        tomorrow_end = timezone.make_aware(datetime.combine(tomorrow + timedelta(days=1), datetime.min.time()))
+        tomorrow_start = tz.localize(datetime.combine(tomorrow, datetime.min.time()))
+        tomorrow_end = tz.localize(datetime.combine(tomorrow + timedelta(days=1), datetime.min.time()))
         
         tomorrow_first = CalendarEvent.objects.filter(
             tenant=self.tenant,
@@ -376,15 +378,15 @@ Keep it under 150 words."""
             Created ScheduledNotification
         """
         # Calculate next occurrence
+        # summary_time is a wall-clock time in the tenant's timezone.
+        tz = self.tenant.get_timezone()
         now = timezone.now()
-        today = now.date()
-        summary_datetime = timezone.make_aware(
-            datetime.combine(today, summary_time)
-        )
+        today = timezone.localtime(now, tz).date()
+        summary_datetime = tz.localize(datetime.combine(today, summary_time))
         
         # If time has passed today, schedule for tomorrow
         if summary_datetime <= now:
-            summary_datetime += timedelta(days=1)
+            summary_datetime = tz.localize(datetime.combine(today + timedelta(days=1), summary_time))
         
         summary_content = self.generate_daily_summary()
         
