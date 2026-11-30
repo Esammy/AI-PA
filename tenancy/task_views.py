@@ -3,7 +3,7 @@ Task CRUD API for the Task Reminder System.
 List, create, retrieve, update, delete tasks. Creates/updates ScheduledNotification for WhatsApp reminders.
 """
 import logging
-from datetime import datetime
+from datetime import datetime, timezone as dt_timezone
 
 from django.utils import timezone
 from rest_framework import status
@@ -44,7 +44,7 @@ def _parse_iso_datetime(value):
         logger.warning("scheduled_at parse failed: value=%r error=%s", value, e)
         raise
     if timezone.is_naive(dt):
-        dt = timezone.make_aware(dt, timezone.utc)
+        dt = timezone.make_aware(dt, dt_timezone.utc)
     return dt
 
 
@@ -62,7 +62,7 @@ def _parse_from_to_datetime(value):
         logger.debug("from/to date parse failed: value=%r", value)
         return None
     if timezone.is_naive(dt):
-        dt = timezone.make_aware(dt, timezone.utc)
+        dt = timezone.make_aware(dt, dt_timezone.utc)
     return dt
 
 
