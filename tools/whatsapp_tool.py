@@ -96,9 +96,12 @@ class WhatsAppTool(BaseTool):
         logger.info(f"Sending WhatsApp template '{template_name}' to: {to_number}")
         
         # TODO: Implement template sending in WhatsAppService
+        # Report failure: returning success here made the agent tell the
+        # user a template was sent when nothing was sent.
         return {
-            "success": True,
-            "message": "WhatsApp template sending not yet implemented",
+            "success": False,
+            "error": "not_implemented",
+            "message": "WhatsApp template sending is not implemented yet",
         }
     
     def get_tool_schema(self) -> Dict[str, Any]:
