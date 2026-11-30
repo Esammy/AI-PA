@@ -3,6 +3,7 @@ Test views for LLM provider module.
 """
 from rest_framework import status
 from rest_framework.response import Response
+from rest_framework.permissions import IsAdminUser
 from rest_framework.views import APIView
 
 from .factory import LLMProviderFactory
@@ -19,6 +20,9 @@ class LLMTestView(APIView):
         "provider": "groq"  // Optional: groq, openai, mistral
     }
     """
+
+    # Diagnostic endpoint: staff only (DRF default permission is AllowAny).
+    permission_classes = [IsAdminUser]
 
     def post(self, request):
         """Test LLM generation with usage tracking."""
@@ -111,14 +115,18 @@ class LLMProvidersStatusView(APIView):
     GET /api/v1/llm/providers/
     """
 
+    # Diagnostic endpoint: staff only (DRF default permission is AllowAny).
+    permission_classes = [IsAdminUser]
+
     def get(self, request):
         """List all available LLM providers and their status."""
         from django.conf import settings
         from .factory import LLMProviderFactory
 
-        # Force reinitialize to pick up new API keys
-        LLMProviderFactory._providers = {}
-        LLMProviderFactory.initialize()
+        # Don't reset the shared registry here: clearing it races with
+        # in-flight LLM calls on other threads.
+        if not LLMProviderFactory._providers:
+            LLMProviderFactory.initialize()
 
         providers_status = []
         llm_config = getattr(settings, 'LLM_CONFIG', {})
@@ -139,7 +147,6 @@ class LLMProvidersStatusView(APIView):
                 'model': provider.get_model(),
                 'available': provider.is_available(),
                 'api_key_configured': api_key_configured,
-                'api_key_length': len(llm_config.get(f'{name}_api_key', '').strip()) if api_key_configured else 0,
             })
 
         # Get primary provider
