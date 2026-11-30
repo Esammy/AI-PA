@@ -86,6 +86,8 @@ def whatsapp_webhook(request):
         if not tenant:
             if message_body.strip().lower().startswith('register '):
                 return handle_registration(request, from_number, message_body, profile_name)
+            if message_body.strip().lower().startswith('verify '):
+                return handle_registration_verification(from_number, message_body)
             whatsapp_service = WhatsAppService()
             whatsapp_service.send_message(
                 to_number=from_number,
@@ -257,45 +259,94 @@ def handle_registration(request, from_number: str, message_body: str, profile_na
         )
         return HttpResponse("OK", status=200)
 
-    # Find tenant user by email
-    try:
-        tenant_user = TenantUser.objects.get(email=email, is_active=True)
+    # Never link on the email claim alone: anyone could otherwise attach their
+    # phone to someone else's account and act as them. Email a one-time code
+    # to the account address and only link after "verify <code>" from this
+    # same phone number.
+    import secrets
+    from django.core.cache import cache
+    from django.core.mail import send_mail
 
-        # Update phone number (store without whatsapp: prefix)
-        tenant_user.phone_number = from_number.replace('whatsapp:', '').strip()
-        tenant_user.save()
-
-        logger.info(f"Registered phone {from_number} to tenant {tenant_user.tenant.name}")
-
-        whatsapp_service = WhatsAppService()
-        whatsapp_service.send_message(
-            to_number=from_number,
-            message=(
-                f"Registration successful!\n\n"
-                f"You're now connected to: {tenant_user.tenant.name}\n"
-                f"Account: {email}\n\n"
-                f"How can I help you today?"
+    whatsapp_service = WhatsAppService()
+    tenant_user = TenantUser.objects.filter(email=email, is_active=True).first()
+    if tenant_user:
+        code = f"{secrets.randbelow(1_000_000):06d}"
+        cache.set(
+            _registration_cache_key(from_number),
+            {"tenant_user_id": str(tenant_user.pk), "code": code, "attempts": 0},
+            timeout=600,
+        )
+        try:
+            send_mail(
+                subject="Your WhatsApp verification code",
+                message=(
+                    f"Your AI-PA WhatsApp verification code is {code}.\n\n"
+                    "It expires in 10 minutes. If you did not request this, ignore this email."
+                ),
+                from_email=None,
+                recipient_list=[tenant_user.email],
             )
-        )
+        except Exception as e:
+            logger.error(f"Failed to send WhatsApp verification email: {e}", exc_info=True)
 
-    except TenantUser.DoesNotExist:
-        whatsapp_service = WhatsAppService()
+    # Same reply whether or not the email exists (no account enumeration).
+    whatsapp_service.send_message(
+        to_number=from_number,
+        message=(
+            "If that email belongs to an account, we've sent it a 6-digit code.\n\n"
+            "Reply here with: verify [code]"
+        ),
+    )
+    return HttpResponse("OK", status=200)
+
+
+def _registration_cache_key(from_number: str) -> str:
+    return "wa_register:" + from_number.replace('whatsapp:', '').strip()
+
+
+def handle_registration_verification(from_number: str, message_body: str):
+    """Complete WhatsApp registration with the code emailed by handle_registration."""
+    from django.core.cache import cache
+    from tenancy.models import TenantUser
+
+    whatsapp_service = WhatsAppService()
+    key = _registration_cache_key(from_number)
+    pending = cache.get(key)
+    code = message_body.strip()[7:].strip()
+
+    if not pending:
         whatsapp_service.send_message(
             to_number=from_number,
-            message=(
-                "Email not found.\n\n"
-                "Please check your email or sign up at your app signup page."
-            )
+            message="No pending registration. Send: register your-email@example.com",
         )
+        return HttpResponse("OK", status=200)
 
-    except Exception as e:
-        logger.error(f"Registration error: {e}", exc_info=True)
-        whatsapp_service = WhatsAppService()
-        whatsapp_service.send_message(
-            to_number=from_number,
-            message="Registration failed. Please try again or contact support."
-        )
+    if code != pending["code"]:
+        pending["attempts"] += 1
+        if pending["attempts"] >= 5:
+            cache.delete(key)
+        else:
+            cache.set(key, pending, timeout=600)
+        whatsapp_service.send_message(to_number=from_number, message="Invalid code. Please try again.")
+        return HttpResponse("OK", status=200)
 
+    cache.delete(key)
+    tenant_user = TenantUser.objects.filter(pk=pending["tenant_user_id"], is_active=True).select_related('tenant').first()
+    if not tenant_user:
+        whatsapp_service.send_message(to_number=from_number, message="Registration failed. Please try again.")
+        return HttpResponse("OK", status=200)
+
+    tenant_user.phone_number = from_number.replace('whatsapp:', '').strip()
+    tenant_user.save(update_fields=['phone_number'])
+    logger.info(f"Registered phone {from_number} to tenant {tenant_user.tenant.name}")
+    whatsapp_service.send_message(
+        to_number=from_number,
+        message=(
+            f"Registration successful!\n\n"
+            f"You're now connected to: {tenant_user.tenant.name}\n\n"
+            f"How can I help you today?"
+        ),
+    )
     return HttpResponse("OK", status=200)
 
 
