@@ -85,7 +85,7 @@ class ConflictAnalyzer:
                 })
         
         # 2. Check daily meeting load
-        daily_meetings = self._count_meetings_on_day(proposed_time.date())
+        daily_meetings = self._count_meetings_on_day(self._local(proposed_time)[1].date())
         if user_prefs.max_meetings_per_day and daily_meetings >= user_prefs.max_meetings_per_day:
             warnings.append({
                 "type": "meeting_overload",
@@ -176,11 +176,20 @@ class ConflictAnalyzer:
             "after": after_event
         }
     
+    def _local(self, dt: datetime):
+        """Return (tenant tz, dt converted to tenant-local time)."""
+        tz = self.tenant.get_timezone()
+        return tz, timezone.localtime(dt, tz) if timezone.is_aware(dt) else tz.localize(dt)
+
+    # Lunch, focus and work hours are wall-clock times in the tenant's
+    # timezone; comparing them as UTC times flagged/missed the wrong meetings
+    # for every non-UTC tenant.
+
     def _count_meetings_on_day(self, date: datetime.date) -> int:
-        """Count scheduled meetings on a given day."""
-        day_start = datetime.combine(date, datetime.min.time())
-        day_start = timezone.make_aware(day_start)
-        day_end = day_start + timedelta(days=1)
+        """Count scheduled meetings on a given (tenant-local) day."""
+        tz = self.tenant.get_timezone()
+        day_start = tz.localize(datetime.combine(date, datetime.min.time()))
+        day_end = tz.localize(datetime.combine(date + timedelta(days=1), datetime.min.time()))
         
         return CalendarEvent.objects.filter(
             tenant=self.tenant,
@@ -191,31 +200,22 @@ class ConflictAnalyzer:
     
     def _overlaps_lunch(self, start_time: datetime, end_time: datetime, prefs: TenantPreference) -> bool:
         """Check if meeting overlaps with lunch time."""
-        lunch_start = datetime.combine(start_time.date(), prefs.lunch_time_start)
-        lunch_end = datetime.combine(start_time.date(), prefs.lunch_time_end)
-        
-        # Make timezone-aware if needed
-        if timezone.is_naive(lunch_start):
-            lunch_start = timezone.make_aware(lunch_start)
-        if timezone.is_naive(lunch_end):
-            lunch_end = timezone.make_aware(lunch_end)
+        tz, local_start = self._local(start_time)
+        lunch_start = tz.localize(datetime.combine(local_start.date(), prefs.lunch_time_start))
+        lunch_end = tz.localize(datetime.combine(local_start.date(), prefs.lunch_time_end))
         
         # Check overlap
         return (start_time < lunch_end and end_time > lunch_start)
     
     def _overlaps_focus_time(self, start_time: datetime, end_time: datetime, prefs: TenantPreference) -> bool:
         """Check if meeting overlaps with scheduled focus time."""
-        day_name = start_time.strftime("%A").lower()
+        tz, local_start = self._local(start_time)
+        day_name = local_start.strftime("%A").lower()
         
         for focus_block in (prefs.focus_time_blocks or []):
             if focus_block.get('day', '').lower() == day_name:
-                focus_start = datetime.combine(start_time.date(), datetime.strptime(focus_block['start'], '%H:%M').time())
-                focus_end = datetime.combine(start_time.date(), datetime.strptime(focus_block['end'], '%H:%M').time())
-                
-                if timezone.is_naive(focus_start):
-                    focus_start = timezone.make_aware(focus_start)
-                if timezone.is_naive(focus_end):
-                    focus_end = timezone.make_aware(focus_end)
+                focus_start = tz.localize(datetime.combine(local_start.date(), datetime.strptime(focus_block['start'], '%H:%M').time()))
+                focus_end = tz.localize(datetime.combine(local_start.date(), datetime.strptime(focus_block['end'], '%H:%M').time()))
                 
                 if (start_time < focus_end and end_time > focus_start):
                     return True
@@ -224,13 +224,9 @@ class ConflictAnalyzer:
     
     def _within_work_hours(self, start_time: datetime, end_time: datetime, prefs: TenantPreference) -> bool:
         """Check if meeting is within work hours."""
-        work_start = datetime.combine(start_time.date(), prefs.work_start_time)
-        work_end = datetime.combine(start_time.date(), prefs.work_end_time)
-        
-        if timezone.is_naive(work_start):
-            work_start = timezone.make_aware(work_start)
-        if timezone.is_naive(work_end):
-            work_end = timezone.make_aware(work_end)
+        tz, local_start = self._local(start_time)
+        work_start = tz.localize(datetime.combine(local_start.date(), prefs.work_start_time))
+        work_end = tz.localize(datetime.combine(local_start.date(), prefs.work_end_time))
         
         return start_time >= work_start and end_time <= work_end
     
