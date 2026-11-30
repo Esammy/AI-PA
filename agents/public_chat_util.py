@@ -13,7 +13,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 from django.utils import timezone
 
-from tenancy.models import Conversation
+from tenancy.models import Conversation, ROLE_PUBLIC_ASSISTANT
 from core.input_validation import (
     validate_email,
     validate_name,
@@ -89,7 +89,12 @@ def load_conversation(tenant, conversation_id: Optional[str]) -> Optional[Conver
         return None
     
     try:
-        return Conversation.objects.for_tenant(tenant).get(id=conversation_id)
+        # Only public-assistant conversations: anonymous visitors must never
+        # be able to load (or append to) the boss's private conversations.
+        return Conversation.objects.for_tenant(tenant).get(
+            id=conversation_id,
+            agent_role=ROLE_PUBLIC_ASSISTANT,
+        )
     except Conversation.DoesNotExist:
         logger.warning(f"Conversation {conversation_id} not found")
         return None
