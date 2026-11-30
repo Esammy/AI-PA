@@ -744,6 +744,8 @@ LOGGING = {
             'maxBytes': 1024 * 1024 * 10,  # 10 MB
             'backupCount': 5,
             'formatter': _file_formatter,
+            # Required: the 'verbose' fallback formatter uses {request_id}.
+            'filters': ['request_id'],
         },
         'error_file': {
             'level': 'ERROR',
@@ -752,6 +754,8 @@ LOGGING = {
             'maxBytes': 1024 * 1024 * 10,  # 10 MB
             'backupCount': 5,
             'formatter': _file_formatter,
+            # Required: the 'verbose' fallback formatter uses {request_id}.
+            'filters': ['request_id'],
         },
     },
     'loggers': {
