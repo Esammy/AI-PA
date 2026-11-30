@@ -79,6 +79,14 @@ def whatsapp_webhook(request):
             return HttpResponse("OK", status=200)
         if not from_number:
             return HttpResponse("OK", status=200)
+        # Twilio retries a webhook it timed out on (~15s) with the same
+        # MessageSid. Processing runs the LLM graph synchronously, so without
+        # this the user gets duplicate replies and duplicate actions.
+        if message_sid:
+            from django.core.cache import cache
+            if not cache.add(f"twilio:msg:{message_sid}", 1, timeout=3600):
+                logger.info(f"Duplicate Twilio delivery {message_sid}; skipping")
+                return HttpResponse("OK", status=200)
         logger.info(f"WhatsApp message from {from_number} ({profile_name}): {message_body}")
         tenant = get_tenant_for_whatsapp(to_number, from_number)
 
