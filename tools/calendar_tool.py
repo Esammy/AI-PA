@@ -1658,7 +1658,7 @@ class CalendarTool(BaseTool):
                             "timezone": user_tz.zone,
                             "attendees": attendees,
                             "html_link": event.get('htmlLink'),
-                            "meet_link": event.get('hangoutLink') or (event.get('conferenceData', {}).get('entryPoints', [{}])[0].get('uri') if not is_outlook else None),
+                            "meet_link": event.get('hangoutLink') or (((event.get('conferenceData') or {}).get('entryPoints') or [{}])[0].get('uri') if not is_outlook else None),
                             "source": "outlook_calendar" if is_outlook else "google_calendar",
                         })
                     except Exception as e:
