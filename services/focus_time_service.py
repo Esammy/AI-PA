@@ -234,24 +234,23 @@ class FocusTimeService:
     def _create_focus_time_event(self, block: Dict) -> CalendarEvent | None:
         """Create a focus time event."""
         # Calculate next occurrence
-        today = timezone.now().date()
+        # Block hours are wall-clock hours in the tenant's timezone.
+        tz = self.tenant.get_timezone()
+        now = timezone.now()
+        today = timezone.localtime(now, tz).date()
         days_ahead = (block['day'] - today.weekday()) % 7
         if days_ahead == 0:
             # If today is the day, check if time has passed
-            now = timezone.now()
-            block_time = datetime.combine(today, time(hour=block['start_hour']))
-            if timezone.is_naive(block_time):
-                block_time = timezone.make_aware(block_time)
-            
+            block_time = tz.localize(datetime.combine(today, time(hour=block['start_hour'])))
             if block_time <= now:
                 days_ahead = 7  # Schedule for next week
         
         next_occurrence = today + timedelta(days=days_ahead)
         
-        start_time = timezone.make_aware(
+        start_time = tz.localize(
             datetime.combine(next_occurrence, time(hour=block['start_hour']))
         )
-        end_time = timezone.make_aware(
+        end_time = tz.localize(
             datetime.combine(next_occurrence, time(hour=block['end_hour']))
         )
         
