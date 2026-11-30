@@ -390,7 +390,20 @@ class TenantMiddleware:
             ).select_related('tenant').first()
             
             if tenant_user and tenant_user.tenant and tenant_user.tenant.is_active:
-                # Auto-fix sync issue: update auth_user_id
+                # Only auto-link rows that were never linked to a Supabase
+                # identity. Re-linking a row owned by a different auth user
+                # would let any account with the same email take it over.
+                if tenant_user.auth_user_id and str(tenant_user.auth_user_id) != str(auth_user_id):
+                    logger.warning(
+                        "Refusing email fallback: TenantUser %s is linked to another auth user",
+                        tenant_user.id,
+                    )
+                    return None
+                metadata = user.claims.get('user_metadata', {}) or {}
+                if user.claims.get('email_verified') is False or metadata.get('email_verified') is False:
+                    logger.warning("Refusing email fallback for unverified email")
+                    return None
+                # Auto-fix sync issue: link auth_user_id
                 if tenant_user.auth_user_id != auth_user_id:
                     try:
                         tenant_user.auth_user_id = auth_user_id
