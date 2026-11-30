@@ -154,8 +154,14 @@ class TaskListCreateView(TenantOwnerRequiredMixin, APIView):
         to_date = request.query_params.get("to")
         reminder_sent_param = request.query_params.get("reminder_sent")
         upcoming_mode = request.query_params.get("upcoming", "").lower() in ("1", "true", "yes")
-        page = max(1, int(request.query_params.get("page", 1)))
-        page_size = min(100, max(1, int(request.query_params.get("page_size", 6))))
+        try:
+            page = max(1, int(request.query_params.get("page", 1)))
+        except (TypeError, ValueError):
+            page = 1
+        try:
+            page_size = min(100, max(1, int(request.query_params.get("page_size", 6))))
+        except (TypeError, ValueError):
+            page_size = 6
         if upcoming_mode:
             qs = qs.filter(
                 scheduled_at__gte=timezone.now(),
@@ -297,7 +303,7 @@ class TaskDetailView(TenantOwnerRequiredMixin, APIView):
         if err:
             return err
         if "title" in request.data and request.data["title"] is not None:
-            task.title = request.data["title"].strip()
+            task.title = str(request.data["title"]).strip()
         if "notes" in request.data:
             task.notes = (request.data["notes"] or "").strip()
         if "status" in request.data and request.data["status"] in [
