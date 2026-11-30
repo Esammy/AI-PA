@@ -14,6 +14,7 @@ from django.utils import timezone
 from rest_framework import status
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import IsAdminUser, IsAuthenticated
+from tenancy.permissions import IsTenantMember
 from rest_framework.response import Response
 from rest_framework.views import APIView
 from django.utils.decorators import method_decorator
@@ -61,7 +62,7 @@ class ServiceStatusView(APIView):
     GET /api/v1/services/status/
     """
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, IsTenantMember]
 
     def get(self, request):
         """Get service connection status."""
@@ -152,7 +153,7 @@ class GoogleCalendarConnectView(APIView):
     - redirect_url: Optional URL to redirect to after OAuth (default: frontend callback)
     """
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, IsTenantMember]
 
     def initial(self, request, *args, **kwargs):
         """
@@ -455,7 +456,7 @@ def google_calendar_callback(request):
 class OutlookCalendarConnectView(APIView):
     """Start Microsoft Outlook Calendar OAuth flow. GET /api/v1/services/calendar/outlook/connect/"""
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, IsTenantMember]
 
     def initial(self, request, *args, **kwargs):
         super().initial(request, *args, **kwargs)
@@ -630,7 +631,7 @@ class ServiceDisconnectView(APIView):
     }
     """
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, IsTenantMember]
 
     def post(self, request):
         """Disconnect service."""
@@ -729,7 +730,7 @@ def oauth_config_check(request):
 
 # Phase 1: Preferences API Endpoints
 @api_view(['GET', 'POST', 'PATCH'])
-@permission_classes([IsAuthenticated])
+@permission_classes([IsAuthenticated, IsTenantMember])
 def preferences_view(request):
     """
     Get or update tenant preferences.
@@ -819,7 +820,7 @@ def preferences_view(request):
 
 
 @api_view(['POST'])
-@permission_classes([IsAuthenticated])
+@permission_classes([IsAuthenticated, IsTenantMember])
 def learn_preferences_from_history(request):
     """
     Analyze user's meeting history and automatically update preferences.
@@ -852,7 +853,7 @@ def learn_preferences_from_history(request):
 
 
 @api_view(['GET'])
-@permission_classes([IsAuthenticated])
+@permission_classes([IsAuthenticated, IsTenantMember])
 def preference_suggestions(request):
     """
     Get AI-suggested preference changes based on current patterns.
@@ -906,7 +907,7 @@ def preference_suggestions(request):
 
 # Phase 2: Proactive Intelligence API Endpoints
 @api_view(['POST'])
-@permission_classes([IsAuthenticated])
+@permission_classes([IsAuthenticated, IsTenantMember])
 def send_due_notifications(request):
     """
     Send all due notifications for the tenant.
@@ -939,7 +940,7 @@ def send_due_notifications(request):
 
 
 @api_view(['POST'])
-@permission_classes([IsAuthenticated])
+@permission_classes([IsAuthenticated, IsTenantMember])
 def schedule_daily_summary(request):
     """
     Schedule a daily summary notification.
@@ -991,7 +992,7 @@ def schedule_daily_summary(request):
 
 
 @api_view(['POST'])
-@permission_classes([IsAuthenticated])
+@permission_classes([IsAuthenticated, IsTenantMember])
 def auto_block_focus_time(request):
     """
     Analyze calendar and automatically block focus time.
@@ -1023,7 +1024,7 @@ def auto_block_focus_time(request):
 
 
 @api_view(['GET'])
-@permission_classes([IsAuthenticated])
+@permission_classes([IsAuthenticated, IsTenantMember])
 def suggest_optimal_times(request):
     """
     Get optimal time suggestions for meetings.
@@ -1065,7 +1066,7 @@ def suggest_optimal_times(request):
 
 
 @api_view(['POST'])
-@permission_classes([IsAuthenticated])
+@permission_classes([IsAuthenticated, IsTenantMember])
 def schedule_wellness_reminders(request):
     """
     Analyze upcoming meetings and schedule wellness reminders.
@@ -1100,7 +1101,7 @@ class CalendarEventsView(APIView):
     """
     Get calendar events from database and optionally sync with Google Calendar.
     """
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, IsTenantMember]
 
     def get(self, request):
         """
