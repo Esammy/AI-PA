@@ -13,6 +13,7 @@ from django.shortcuts import redirect
 from django.utils import timezone
 from rest_framework import status
 from rest_framework.decorators import api_view, permission_classes
+from rest_framework import serializers
 from rest_framework.permissions import IsAdminUser, IsAuthenticated
 from tenancy.permissions import IsTenantMember
 from rest_framework.response import Response
@@ -40,6 +41,34 @@ def _redirect_with_params(redirect_url, **params):
     from urllib.parse import urlencode
     sep = '&' if '?' in redirect_url else '?'
     return redirect(f"{redirect_url}{sep}{urlencode(params)}")
+
+
+class _TenantPreferenceUpdateSerializer(serializers.ModelSerializer):
+    DICT_FIELDS = ('energy_pattern', 'preferred_meeting_times')
+    LIST_FIELDS = ('work_days', 'no_meeting_days', 'focus_time_blocks')
+
+    class Meta:
+        model = TenantPreference
+        fields = [
+            'work_start_time', 'work_end_time', 'work_days',
+            'min_meeting_duration', 'max_meeting_duration', 'buffer_time_minutes',
+            'max_meetings_per_day', 'focus_time_blocks', 'deep_work_duration',
+            'reminder_lead_time', 'daily_summary_time', 'weekly_planning_day',
+            'energy_pattern', 'preferred_meeting_times', 'no_meeting_days',
+            'lunch_time_start', 'lunch_time_end', 'proactivity_level', 'communication_style',
+        ]
+
+    def validate(self, attrs):
+        errors = {}
+        for field in self.DICT_FIELDS:
+            if field in attrs and not isinstance(attrs[field], dict):
+                errors[field] = 'Must be an object.'
+        for field in self.LIST_FIELDS:
+            if field in attrs and not isinstance(attrs[field], list):
+                errors[field] = 'Must be a list.'
+        if errors:
+            raise serializers.ValidationError(errors)
+        return attrs
 
 
 def _bounded_int_param(request, name, default, minimum, maximum):
@@ -807,32 +836,16 @@ def preferences_view(request):
     # POST/PATCH: Update preferences
     prefs, _ = TenantPreference.objects.get_or_create(tenant=tenant)
     
-    # Update fields from request data
-    update_fields = []
-    for field in [
-        'work_start_time', 'work_end_time', 'work_days',
-        'min_meeting_duration', 'max_meeting_duration', 'buffer_time_minutes',
-        'max_meetings_per_day', 'focus_time_blocks', 'deep_work_duration',
-        'reminder_lead_time', 'daily_summary_time', 'weekly_planning_day',
-        'energy_pattern', 'preferred_meeting_times', 'no_meeting_days',
-        'lunch_time_start', 'lunch_time_end', 'proactivity_level', 'communication_style'
-    ]:
-        if field in request.data:
-            value = request.data[field]
-            # Handle time fields
-            if field in ['work_start_time', 'work_end_time', 'lunch_time_start', 'lunch_time_end', 'daily_summary_time']:
-                if isinstance(value, str):
-                    from datetime import datetime
-                    try:
-                        value = datetime.strptime(value, '%H:%M').time()
-                    except:
-                        continue
-            setattr(prefs, field, value)
-            update_fields.append(field)
-    
+    # Validate with a serializer: the old loop saved arbitrary types, so bad
+    # numbers crashed save() (500) and wrong JSON shapes (e.g. a string
+    # energy_pattern) were stored and later crashed the scheduling services.
+    serializer = _TenantPreferenceUpdateSerializer(prefs, data=request.data, partial=True)
+    if not serializer.is_valid():
+        return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+    update_fields = [f for f in serializer.validated_data]
     if update_fields:
-        prefs.save(update_fields=update_fields)
-    
+        serializer.save()
+
     return Response({
         'success': True,
         'message': f'Updated {len(update_fields)} preference(s)',
