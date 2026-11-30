@@ -35,6 +35,15 @@ from .utils import sign_oauth_state, verify_oauth_state, validate_redirect_url
 logger = logging.getLogger(__name__)
 
 
+def _bounded_int_param(request, name, default, minimum, maximum):
+    """Parse an integer query param, falling back to default and clamping to [minimum, maximum]."""
+    try:
+        value = int(request.query_params.get(name, default))
+    except (TypeError, ValueError):
+        value = default
+    return max(minimum, min(maximum, value))
+
+
 def _ensure_timezone_aware(dt):
     """
     Ensure datetime is timezone-aware.
@@ -1058,8 +1067,9 @@ def suggest_optimal_times(request):
             status=status.HTTP_401_UNAUTHORIZED,
         )
     
-    duration_minutes = int(request.query_params.get('duration_minutes', 30))
-    days_ahead = int(request.query_params.get('days_ahead', 7))
+    # Bounded: each day ahead costs several queries per 30-minute slot.
+    duration_minutes = _bounded_int_param(request, 'duration_minutes', 30, 15, 480)
+    days_ahead = _bounded_int_param(request, 'days_ahead', 7, 1, 30)
     
     optimal_service = OptimalTimeService(tenant)
     suggestions = optimal_service.suggest_optimal_times(duration_minutes, days_ahead)
@@ -1146,7 +1156,7 @@ class CalendarEventsView(APIView):
         
         # Get query parameters
         upcoming = request.query_params.get('upcoming', 'false').lower() == 'true'
-        limit = int(request.query_params.get('limit', 10))
+        limit = _bounded_int_param(request, 'limit', 10, 1, 100)
         sync_google = request.query_params.get('sync', 'false').lower() == 'true'
         
         # Optionally sync with connected calendars (Google and/or Outlook)
