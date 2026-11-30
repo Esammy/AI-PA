@@ -413,24 +413,22 @@ class BossChatView(TenantOwnerRequiredMixin, APIView):
             )
 
 
-class OrchestratorStatusView(APIView):
+class OrchestratorStatusView(TenantOwnerRequiredMixin, APIView):
     """
     Get orchestrator status and recent executions.
     
     GET /api/v1/agents/status/
+
+    Restricted to owners/admins of the resolved tenant: the default DRF
+    permission is AllowAny and request.tenant can come from an
+    unauthenticated subdomain/header.
     """
+
+    authentication_classes = [SupabaseJWTAuthentication]
 
     def get(self, request):
         """Get orchestrator status."""
         tenant = getattr(request, 'tenant', None)
-        if not tenant:
-            tenant_id = getattr(request, 'tenant_id', None)
-            if tenant_id:
-                from tenancy.models import Tenant
-                try:
-                    tenant = Tenant.objects.by_external_id(tenant_id).get()
-                except Tenant.DoesNotExist:
-                    pass
 
         if not tenant:
             return Response(
