@@ -559,8 +559,8 @@ def tenant_timezone(request):
             {'error': 'Permission denied. Only owners and admins can update tenant settings.'},
             status=status.HTTP_403_FORBIDDEN,
         )
-    new_timezone = request.data.get('timezone', '').strip()
-    company_name = request.data.get('company_name', '').strip()
+    new_timezone = str(request.data.get('timezone') or '').strip()
+    company_name = str(request.data.get('company_name') or '').strip()
     
     update_fields = []
     
@@ -577,6 +577,11 @@ def tenant_timezone(request):
         update_fields.append('timezone')
     
     if company_name:
+        if len(company_name) > 255:
+            return Response(
+                {'error': 'company_name must be at most 255 characters'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         tenant.name = company_name
         update_fields.append('name')
     
