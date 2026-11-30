@@ -214,26 +214,22 @@ def get_tenant_for_whatsapp(whatsapp_number: str, from_number: str = None):
     clean_number = from_number.replace('whatsapp:', '').replace('+', '').replace(' ', '').strip()
     phone_with_plus = from_number.replace('whatsapp:', '').strip()
 
-    # Try exact match first (with +)
-    try:
-        tenant_user = TenantUser.objects.get(
-            phone_number=phone_with_plus,
-            is_active=True
-        )
-        logger.info(f"Found tenant for {from_number}: {tenant_user.tenant.name}")
-        return tenant_user.tenant
-    except TenantUser.DoesNotExist:
-        pass
-
-    # Try matching last 10 digits (handles format differences)
-    if len(clean_number) >= 10:
-        tenant_user = TenantUser.objects.filter(
-            phone_number__endswith=clean_number[-10:],
-            is_active=True
-        ).exclude(phone_number='').first()
-        if tenant_user:
-            logger.info(f"Found tenant for {from_number}: {tenant_user.tenant.name}")
-            return tenant_user.tenant
+    # Exact matches only (with and without the leading +). A suffix match on
+    # the last 10 digits could route messages to a different person in
+    # another country; .get() raised MultipleObjectsReturned (500 on every
+    # message) when one number existed in several tenants.
+    candidates = {phone_with_plus, clean_number, '+' + clean_number}
+    matches = list(
+        TenantUser.objects.filter(phone_number__in=candidates, is_active=True)
+        .exclude(phone_number='')
+        .select_related('tenant')[:2]
+    )
+    if len(matches) > 1:
+        logger.warning(f"Phone {from_number} is registered to multiple tenant users; refusing to guess")
+        return None
+    if matches:
+        logger.info(f"Found tenant for {from_number}: {matches[0].tenant.name}")
+        return matches[0].tenant
 
     logger.warning(f"No tenant found for phone {from_number}")
     return None
