@@ -186,6 +186,7 @@ class LLMProviderFactory:
         last_error = None
         attempted_providers = []
         
+        context_error = None
         for name in providers_to_try:
             provider = cls._providers.get(name)
             if not provider or not provider.is_available():
@@ -223,6 +224,15 @@ class LLMProviderFactory:
                 last_error = e
                 logger.warning(f"Provider {name} failed after retries: {e}")
                 continue
+
+            except LLMContextLengthError as e:
+                # Another provider may have a larger context window; if none
+                # does, re-raise this (below) so callers can tell the user the
+                # input is too long instead of getting a generic RuntimeError.
+                last_error = e
+                context_error = e
+                logger.warning(f"Provider {name}: input exceeds context length: {e}")
+                continue
                 
             except Exception as e:
                 last_error = e
@@ -233,6 +243,8 @@ class LLMProviderFactory:
                 continue
         
         # All providers failed
+        if context_error is not None:
+            raise context_error
         error_msg = (
             f"All LLM providers failed. "
             f"Attempted: {', '.join(attempted_providers)}. "
