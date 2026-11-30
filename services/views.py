@@ -381,19 +381,24 @@ def google_calendar_callback(request):
             service_type=ServiceConnection.SERVICE_GOOGLE_CALENDAR,
         )
 
+        # Google only returns a refresh_token on first consent. Never write
+        # None (NOT NULL column) or overwrite a stored working refresh token.
+        token_defaults = {
+            'access_token': token_data['access_token'],
+            'expires_at': _ensure_timezone_aware(token_data.get('expires_at')),
+            'service_account_id': token_data['service_account_id'],
+            'is_active': True,
+            'connected_at': timezone.now(),
+        }
+        if token_data.get('refresh_token'):
+            token_defaults['refresh_token'] = token_data['refresh_token']
+
         # ✅ Phase 1: Create/Update Calendar connection
         calendar_conn, calendar_created = ServiceConnection.objects.update_or_create(
             tenant=tenant,
             service_type=ServiceConnection.SERVICE_GOOGLE_CALENDAR,
             provider=ServiceConnection.PROVIDER_GOOGLE,
-            defaults={
-                'access_token': token_data['access_token'],
-                'refresh_token': token_data['refresh_token'],
-                'expires_at': _ensure_timezone_aware(token_data.get('expires_at')),
-                'service_account_id': token_data['service_account_id'],
-                'is_active': True,
-                'connected_at': timezone.now(),
-            },
+            defaults=dict(token_defaults),
         )
         
         # ✅ Phase 1: Also create/update Email connection (same tokens!)
@@ -401,14 +406,7 @@ def google_calendar_callback(request):
             tenant=tenant,
             service_type=ServiceConnection.SERVICE_GOOGLE_EMAIL,
             provider=ServiceConnection.PROVIDER_GOOGLE,
-            defaults={
-                'access_token': token_data['access_token'],
-                'refresh_token': token_data['refresh_token'],
-                'expires_at': _ensure_timezone_aware(token_data.get('expires_at')),
-                'service_account_id': token_data['service_account_id'],
-                'is_active': True,
-                'connected_at': timezone.now(),
-            },
+            defaults=dict(token_defaults),
         )
 
         logger.info(
