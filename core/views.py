@@ -139,7 +139,8 @@ class HealthCheckView(APIView):
             return {'healthy': True, 'message': 'Database connection OK'}
         except Exception as e:
             logger.error(f"Database health check failed: {e}")
-            return {'healthy': False, 'message': f'Database error: {str(e)}'}
+            logger.error(f"Health check: database error: {e}", exc_info=True)
+            return {'healthy': False, 'message': 'Database unavailable'}
     
     def _check_cache(self) -> dict:
         """Check cache (Redis) connectivity."""
@@ -158,7 +159,8 @@ class HealthCheckView(APIView):
         except Exception as e:
             logger.error(f"Cache health check failed: {e}")
             # Cache failures shouldn't break the app (IGNORE_EXCEPTIONS=True)
-            return {'healthy': True, 'message': f'Cache unavailable (non-critical): {str(e)}'}
+            logger.warning(f"Health check: cache error: {e}")
+            return {'healthy': True, 'message': 'Cache unavailable (non-critical)'}
     
     def _check_supabase(self) -> dict:
         """Check Supabase authentication service."""
@@ -177,7 +179,8 @@ class HealthCheckView(APIView):
             return {'healthy': True, 'message': 'Supabase connection OK'}
         except Exception as e:
             logger.error(f"Supabase health check failed: {e}")
-            return {'healthy': False, 'message': f'Supabase error: {str(e)}'}
+            logger.error(f"Health check: Supabase error: {e}")
+            return {'healthy': False, 'message': 'Supabase unavailable'}
     
     def _check_google_oauth(self) -> dict:
         """Check Google OAuth configuration."""
@@ -192,4 +195,5 @@ class HealthCheckView(APIView):
             return {'healthy': True, 'message': 'Google OAuth configured'}
         except Exception as e:
             logger.error(f"Google OAuth health check failed: {e}")
-            return {'healthy': False, 'message': f'Google OAuth error: {str(e)}'}
+            logger.error(f"Health check: Google OAuth error: {e}")
+            return {'healthy': False, 'message': 'Google OAuth check failed'}
