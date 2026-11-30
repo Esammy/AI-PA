@@ -138,8 +138,17 @@ class OrchestratorAgent:
         
         # Check for simple greetings/acknowledgments first (before context influences decision)
         msg_lower = user_message.lower().strip()
-        simple_greetings = ["okay", "ok", "thanks", "thank you", "thank", "thanks!", "thank you!", "alright", "sure", "got it", "understood"]
-        if any(greeting in msg_lower for greeting in simple_greetings) and len(user_message.split()) <= 5:
+        # Match the whole (punctuation-stripped) message, not substrings:
+        # "ok" is a substring of "book"/"look", so short commands like
+        # "Book a meeting with Sarah" were misrouted as greetings.
+        simple_greetings = {
+            "okay", "ok", "thanks", "thank you", "thank", "alright", "sure",
+            "got it", "understood", "ok thanks", "okay thanks", "ok thank you",
+            "okay thank you", "thanks a lot", "thank you so much",
+        }
+        normalized = re.sub(r"[^\w\s]", "", msg_lower).strip()
+        normalized = re.sub(r"\s+", " ", normalized)
+        if normalized in simple_greetings:
             # Simple acknowledgment/greeting - route to general_agent regardless of context
             logger.info(f"Detected simple greeting/acknowledgment: '{user_message}', routing to general_agent")
             return {
