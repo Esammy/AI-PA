@@ -87,26 +87,16 @@ class AgentConfigSerializer(serializers.ModelSerializer):
         return super().create(validated_data)
 
 
-class AgentConfigUpdateSerializer(serializers.ModelSerializer):
-    """Serializer for partial updates to AgentConfig."""
+class AgentConfigUpdateSerializer(AgentConfigSerializer):
+    """
+    Serializer for updates to AgentConfig.
 
-    class Meta:
-        model = AgentConfig
-        fields = [
-            'agent_role',
-            'persona_name',
-            'persona_description',
-            'tone',
-            'language_style',
-            'greeting_message',
-            'response_style',
-            'custom_instructions',
-            'chat_agent_config',
-            'calendar_agent_config',
-            'email_agent_config',
-            'is_active',
-            'metadata',
-        ]
+    Inherits AgentConfigSerializer so the same length/JSON-size validators
+    apply to updates. agent_role is immutable after creation: changing it
+    could collide with the per-role unique constraint (IntegrityError).
+    """
+
+    agent_role = serializers.CharField(read_only=True)
 
 
 class CapabilityPolicySerializer(serializers.ModelSerializer):
