@@ -162,48 +162,14 @@ class OAuthStateManager:
                 
                 # Check cache for one-time use protection
                 cache_key = f"{cls.CACHE_PREFIX}{state_id}"
-                cache_value = cache.get(cache_key)
-                if cache_value is not None:
-                    # State was found in cache - delete it (one-time use)
-                    cache.delete(cache_key)
-                else:
-                    # State not in cache - might be expired or cache not working
-                    # Check expiration from payload
-                    created_at_str = payload.get('created_at')
-                    if created_at_str:
-                        try:
-                            # Parse ISO format datetime string
-                            # Handle both with and without timezone info
-                            if created_at_str.endswith('Z'):
-                                created_at_str = created_at_str[:-1] + '+00:00'
-                            try:
-                                created_at = datetime.fromisoformat(created_at_str)
-                            except ValueError:
-                                # Fallback to dateutil if fromisoformat fails
-                                from dateutil import parser
-                                created_at = parser.parse(created_at_str)
-                            
-                            # Ensure timezone-aware (Django timezone)
-                            if created_at.tzinfo is None:
-                                created_at = timezone.make_aware(created_at)
-                            # If it has timezone info, it's already timezone-aware, use as-is
-                            
-                            timeout = getattr(settings, 'OAUTH_STATE_MAX_AGE_SECONDS', 600)
-                            age = (timezone.now() - created_at).total_seconds()
-                            if age > timeout:
-                                logger.warning(
-                                    f"OAuth state expired. Age: {age}s, Max: {timeout}s, State ID: {state_id}"
-                                )
-                                raise ValueError("State expired")
-                        except (ValueError, AttributeError) as e:
-                            if isinstance(e, ValueError) and "expired" in str(e):
-                                raise
-                            logger.debug(f"Could not parse created_at: {e}, continuing anyway")
-                    
-                    logger.warning(
-                        f"OAuth state not found in cache but payload included in state. "
-                        f"State ID: {state_id}. Cache may not be working, but HMAC verification passed."
-                    )
+                # One-time use: the cache entry is the claim. If it is gone
+                # the state was already used or has expired (the cache TTL
+                # matches the state lifetime), so reject it instead of
+                # trusting the signed payload - that allowed replay for the
+                # whole validity window.
+                if not cache.delete(cache_key):
+                    logger.warning(f"OAuth state expired or not found (already used?). State ID: {state_id}")
+                    raise ValueError("State expired or not found")
             else:
                 # Backward compatibility: retrieve payload from cache
                 cache_key = f"{cls.CACHE_PREFIX}{state_id}"
