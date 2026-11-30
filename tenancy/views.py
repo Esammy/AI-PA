@@ -23,6 +23,35 @@ from django.utils.decorators import method_decorator
 logger = logging.getLogger(__name__)
 
 
+def _tenant_access_error(request, tenant):
+    """
+    Verify the authenticated user belongs to ``tenant``.
+
+    ``request.tenant`` may come from the client-controlled X-Tenant-Subdomain
+    header, so it must never be trusted on its own. Members may read; only
+    owners/admins may modify. Returns a Response on failure, else None, and
+    sets ``request.tenant_user`` on success.
+    """
+    from rest_framework.permissions import SAFE_METHODS
+    from .mixins import TenantOwnerRequiredMixin
+
+    tenant_user = TenantOwnerRequiredMixin()._get_tenant_user(request.user, tenant)
+    if not tenant_user:
+        return Response(
+            {'error': 'You do not have access to this tenant'},
+            status=status.HTTP_403_FORBIDDEN,
+        )
+    if request.method not in SAFE_METHODS and tenant_user.role not in (
+        TenantUser.ROLE_OWNER, TenantUser.ROLE_ADMIN,
+    ):
+        return Response(
+            {'error': 'Permission denied. Only owners and admins can change this.'},
+            status=status.HTTP_403_FORBIDDEN,
+        )
+    request.tenant_user = tenant_user
+    return None
+
+
 class SlugCheckThrottle(SimpleRateThrottle):
     """Throttle class dedicated to slug availability checks."""
 
@@ -114,6 +143,10 @@ class AgentConfigView(APIView):
                 status=status.HTTP_401_UNAUTHORIZED,
             )
 
+        access_error = _tenant_access_error(request, tenant)
+        if access_error:
+            return access_error
+
         try:
             config = AgentConfig.objects.for_tenant(tenant).get()
             serializer = AgentConfigSerializer(config)
@@ -164,6 +197,10 @@ class AgentConfigView(APIView):
                 status=status.HTTP_401_UNAUTHORIZED,
             )
 
+        access_error = _tenant_access_error(request, tenant)
+        if access_error:
+            return access_error
+
         # Check if config already exists
         if AgentConfig.objects.for_tenant(tenant).exists():
             return Response(
@@ -210,6 +247,10 @@ class AgentConfigUpdateView(APIView):
                 {'error': 'Tenant not available. Ensure you are authenticated.'},
                 status=status.HTTP_401_UNAUTHORIZED,
             )
+
+        access_error = _tenant_access_error(request, tenant)
+        if access_error:
+            return access_error
 
         try:
             config = AgentConfig.objects.for_tenant(tenant).get()
@@ -258,6 +299,10 @@ def agent_config_preview(request):
             {'error': 'Tenant not available. Ensure you are authenticated.'},
             status=status.HTTP_401_UNAUTHORIZED,
         )
+
+    access_error = _tenant_access_error(request, tenant)
+    if access_error:
+        return access_error
 
     try:
         config = AgentConfig.objects.for_tenant(tenant).get()
@@ -311,6 +356,9 @@ class AgentConfigByRoleView(APIView):
                     return None, Response({'error': 'Tenant not found'}, status=status.HTTP_404_NOT_FOUND)
         if not tenant:
             return None, Response({'error': 'Tenant not available. Ensure you are authenticated.'}, status=status.HTTP_401_UNAUTHORIZED)
+        access_error = _tenant_access_error(request, tenant)
+        if access_error:
+            return None, access_error
         return tenant, None
 
     def get(self, request, agent_role: str):
@@ -398,6 +446,9 @@ class CapabilityPolicyView(APIView):
                     return None, Response({'error': 'Tenant not found'}, status=status.HTTP_404_NOT_FOUND)
         if not tenant:
             return None, Response({'error': 'Tenant not available. Ensure you are authenticated.'}, status=status.HTTP_401_UNAUTHORIZED)
+        access_error = _tenant_access_error(request, tenant)
+        if access_error:
+            return None, access_error
         return tenant, None
 
     def get(self, request, agent_role: str):
@@ -489,6 +540,10 @@ def tenant_timezone(request):
             {'error': 'Tenant not available. Ensure you are authenticated.'},
             status=status.HTTP_401_UNAUTHORIZED,
         )
+
+    access_error = _tenant_access_error(request, tenant)
+    if access_error:
+        return access_error
     
     if request.method == 'GET':
         return Response({
