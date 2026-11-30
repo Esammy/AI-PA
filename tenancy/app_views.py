@@ -4,6 +4,7 @@ New authenticated app shell routes following UI/UX specification.
 """
 from django.views.generic import TemplateView
 from django.http import Http404
+from django.utils import timezone
 
 from .mixins import TenantOwnerRequiredMixin
 from tenancy.models import TenantUser, Tenant
@@ -83,13 +84,10 @@ class AppDashboardView(TenantOwnerRequiredMixin, TemplateView):
         assistant_configured = AgentConfig.objects.for_tenant(tenant).exists()
         
         # Upcoming meetings (simple placeholder - can be enhanced in Phase 3)
-        try:
-            from tenancy.models import CalendarEvent
-            upcoming_meetings = CalendarEvent.objects.for_tenant(tenant).filter(
-                end_time__gte=timezone.now()
-            ).order_by('start_time')[:5]
-        except Exception:
-            upcoming_meetings = []
+        from tenancy.models import CalendarEvent
+        upcoming_meetings = CalendarEvent.objects.for_tenant(tenant).filter(
+            end_at__gte=timezone.now()
+        ).order_by('start_at')[:5]
         
         # Get recent activity (placeholder - will be implemented in Phase 3)
         recent_bookings = []
