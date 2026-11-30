@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import logging
 import time
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone as dt_timezone
 from typing import Any, Dict, List, Optional
 
 from googleapiclient.errors import HttpError
@@ -199,8 +199,8 @@ def check_availability_freebusy(
         time_max = django_timezone.make_aware(time_max)
     
     # Convert to UTC for API
-    time_min_utc = time_min.astimezone(timezone.utc) if hasattr(timezone, 'utc') else time_min
-    time_max_utc = time_max.astimezone(timezone.utc) if hasattr(timezone, 'utc') else time_max
+    time_min_utc = time_min.astimezone(dt_timezone.utc)
+    time_max_utc = time_max.astimezone(dt_timezone.utc)
     
     # Format as RFC3339
     time_min_str = time_min_utc.strftime('%Y-%m-%dT%H:%M:%SZ')
@@ -321,8 +321,8 @@ def list_events_partial(
         time_max = django_timezone.make_aware(time_max)
     
     # Convert to UTC
-    time_min_utc = time_min.astimezone(timezone.utc) if hasattr(timezone, 'utc') else time_min
-    time_max_utc = time_max.astimezone(timezone.utc) if hasattr(timezone, 'utc') else time_max
+    time_min_utc = time_min.astimezone(dt_timezone.utc)
+    time_max_utc = time_max.astimezone(dt_timezone.utc)
     
     # Format as RFC3339
     time_min_str = time_min_utc.strftime('%Y-%m-%dT%H:%M:%SZ')
