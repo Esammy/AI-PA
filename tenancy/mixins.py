@@ -32,23 +32,18 @@ class TenantOwnerRequiredMixin:
     
     def dispatch(self, request, *args, **kwargs):
         """Check authentication and tenant ownership before processing request."""
-        # Get tenant from request (set by middleware)
+        # For APIView, all checks (including "tenant not found") happen in
+        # initial(), inside DRF's exception handling. Raising DRF exceptions
+        # here, before APIView.dispatch, would surface as 500 errors.
+        from rest_framework.views import APIView
+        if isinstance(self, APIView):
+            return super().dispatch(request, *args, **kwargs)
+
+        # For TemplateView or other views, check here
         tenant = getattr(request, 'tenant', None)
         if not tenant:
             return self._handle_no_tenant(request)
-        
-        # For APIView, authentication happens in initial() which is called by dispatch()
-        # So we need to call super().dispatch() first, then check in initial()
-        # But we can't do that because we need early returns...
-        # Instead, let's check if this is an APIView and handle differently
-        from rest_framework.views import APIView
-        if isinstance(self, APIView):
-            # For APIView, we'll do checks in initial() after authentication
-            # Just call super to let DRF handle authentication
-            return super().dispatch(request, *args, **kwargs)
-        else:
-            # For TemplateView or other views, check here
-            return self._check_and_dispatch(request, *args, **kwargs)
+        return self._check_and_dispatch(request, *args, **kwargs)
     
     def initial(self, request, *args, **kwargs):
         """
