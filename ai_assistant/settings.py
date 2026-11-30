@@ -1,4 +1,5 @@
 import os
+import re
 from pathlib import Path
 import environ
 from datetime import timedelta
@@ -137,7 +138,6 @@ if not DEBUG:
     vercel_domain = env('VERCEL_DOMAIN', default='').strip()
     if vercel_domain:
         _default_allowed_hosts.append(vercel_domain)
-        _default_allowed_hosts.append('*.vercel.app')
 
 raw_allowed_hosts = env.list('DJANGO_ALLOWED_HOSTS', default=_default_allowed_hosts)
 ALLOWED_HOSTS = [
@@ -213,9 +213,15 @@ else:
     if vercel_domain:
         production_origins.append(f"https://{vercel_domain}")
     CORS_ALLOWED_ORIGINS = production_origins
-    CORS_ALLOWED_ORIGIN_REGEXES = [
-        r"^https://.*\.vercel\.app$",  # Allow all Vercel preview deployments
-    ]
+    # Only this project's Vercel preview deployments. Matching every
+    # *.vercel.app origin (with CORS_ALLOW_CREDENTIALS) let any third-party
+    # Vercel app make credentialed, readable requests to this API.
+    CORS_ALLOWED_ORIGIN_REGEXES = []
+    vercel_project = env('VERCEL_PROJECT_NAME', default='').strip()
+    if vercel_project:
+        CORS_ALLOWED_ORIGIN_REGEXES.append(
+            rf"^https://{re.escape(vercel_project)}(-[a-z0-9-]+)?\.vercel\.app$"
+        )
 
 # Allow custom headers required by the frontend
 CORS_ALLOW_HEADERS = [
