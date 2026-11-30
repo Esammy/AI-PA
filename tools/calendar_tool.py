@@ -1585,28 +1585,35 @@ class CalendarTool(BaseTool):
         events_list = []
         external_event_ids = set()
 
-        if service_connection.provider == ServiceConnection.PROVIDER_MICROSOFT:
-            outlook_service = self._get_outlook_service()
-            if not outlook_service:
-                return self._list_events_from_database(start_utc, end_utc, warning="Outlook OAuth not configured")
-            events = self._list_outlook_events(service_connection, start_utc, end_utc)
-        else:
-            oauth_service = self._get_oauth_service()
-            if not oauth_service:
-                return self._list_events_from_database(start_utc, end_utc, warning="OAuth service not configured")
-            calendar_service = oauth_service.get_calendar_service(service_connection)
-            calendar_id = self._resolve_calendar_id(service_connection)
-            time_min = start_utc.strftime('%Y-%m-%dT%H:%M:%SZ')
-            time_max = end_utc.strftime('%Y-%m-%dT%H:%M:%SZ')
-            events_result = calendar_service.events().list(
-                calendarId=calendar_id,
-                timeMin=time_min,
-                timeMax=time_max,
-                singleEvents=True,
-                orderBy='startTime',
-                maxResults=100,
-            ).execute()
-            events = events_result.get('items', [])
+        # Provider API failures (HttpError, token refresh) used to propagate
+        # instead of falling back to the local database copy.
+        try:
+            if service_connection.provider == ServiceConnection.PROVIDER_MICROSOFT:
+                outlook_service = self._get_outlook_service()
+                if not outlook_service:
+                    return self._list_events_from_database(start_utc, end_utc, warning="Outlook OAuth not configured")
+                events = self._list_outlook_events(service_connection, start_utc, end_utc)
+            else:
+                oauth_service = self._get_oauth_service()
+                if not oauth_service:
+                    return self._list_events_from_database(start_utc, end_utc, warning="OAuth service not configured")
+                calendar_service = oauth_service.get_calendar_service(service_connection)
+                calendar_id = self._resolve_calendar_id(service_connection)
+                time_min = start_utc.strftime('%Y-%m-%dT%H:%M:%SZ')
+                time_max = end_utc.strftime('%Y-%m-%dT%H:%M:%SZ')
+                events_result = calendar_service.events().list(
+                    calendarId=calendar_id,
+                    timeMin=time_min,
+                    timeMax=time_max,
+                    singleEvents=True,
+                    orderBy='startTime',
+                    maxResults=100,
+                ).execute()
+                events = events_result.get('items', [])
+
+        except Exception as e:
+            logger.warning(f"Calendar provider list failed, falling back to database: {e}")
+            return self._list_events_from_database(start_utc, end_utc, warning="Calendar provider unavailable")
 
         try:
             for event in events:
