@@ -472,7 +472,7 @@ else:
         'default': {
             'BACKEND': 'channels_redis.core.RedisChannelLayer',
             'CONFIG': {
-                "hosts": [('127.0.0.1', 6379)],
+                "hosts": [env('CHANNEL_REDIS_URL', default=re.sub(r'/\d+$', '/3', _redis_url) if _redis_url else 'redis://127.0.0.1:6379/3')],
                 "capacity": 1500,
                 "expiry": 10,
             },
