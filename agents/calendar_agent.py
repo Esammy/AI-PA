@@ -264,6 +264,16 @@ class CalendarAgent(BaseAgent):
                     target_date = base_date + timedelta(days=days_ahead)
                     logger.info(f"📅 Day name '{day_name_found}' parsed: {target_date.strftime('%Y-%m-%d')}")
             
+            # "this <day>" / "next <day>": the ambiguity block above is skipped
+            # for these and nothing else set target_date, so parsing raised
+            # UnboundLocalError and returned None.
+            if day_name_found and (is_explicit_this or is_explicit_next) and not is_tomorrow_explicit:
+                days_ahead = (target_weekday - current_weekday) % 7
+                if is_explicit_next and days_ahead == 0:
+                    days_ahead = 7
+                target_date = base_date + timedelta(days=days_ahead)
+                logger.info(f"📅 '{time_str}' parsed as {target_date.strftime('%Y-%m-%d')}")
+
             # Handle "tomorrow" or if time is in the past, assume tomorrow
             if is_tomorrow_explicit:
                 target_date = current_time_local + timedelta(days=1)
