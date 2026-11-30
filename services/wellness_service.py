@@ -31,9 +31,11 @@ class WellnessService:
             Dict with scheduled reminders info
         """
         # Get today's meetings
-        today = timezone.now().date()
-        today_start = timezone.make_aware(datetime.combine(today, datetime.min.time()))
-        today_end = timezone.make_aware(datetime.combine(today + timedelta(days=1), datetime.min.time()))
+        # "Today" is the tenant's local day, not the UTC day.
+        tz = self.tenant.get_timezone()
+        today = timezone.localtime(timezone.now(), tz).date()
+        today_start = tz.localize(datetime.combine(today, datetime.min.time()))
+        today_end = tz.localize(datetime.combine(today + timedelta(days=1), datetime.min.time()))
         
         meetings = CalendarEvent.objects.filter(
             tenant=self.tenant,
@@ -155,13 +157,11 @@ class WellnessService:
             lunch_end = prefs.lunch_time_end
             
             # Check if any meeting overlaps with lunch time
-            today = timezone.now().date()
-            lunch_start_dt = timezone.make_aware(
-                datetime.combine(today, lunch_start)
-            )
-            lunch_end_dt = timezone.make_aware(
-                datetime.combine(today, lunch_end)
-            )
+            # Lunch hours are wall-clock times in the tenant's timezone.
+            tz = self.tenant.get_timezone()
+            today = timezone.localtime(timezone.now(), tz).date()
+            lunch_start_dt = tz.localize(datetime.combine(today, lunch_start))
+            lunch_end_dt = tz.localize(datetime.combine(today, lunch_end))
             
             lunch_conflicts = [
                 m for m in meetings
