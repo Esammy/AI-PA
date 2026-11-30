@@ -94,8 +94,11 @@ class OptimalTimeService:
         ).order_by('start_at')
         
         # Generate slots (every 30 minutes during work hours)
-        current_date = now.date()
-        while current_date <= end_date.date():
+        # Work hours are wall-clock times in the tenant's timezone, not UTC.
+        tenant_tz = self.tenant.get_timezone()
+        current_date = timezone.localtime(now, tenant_tz).date()
+        last_date = timezone.localtime(end_date, tenant_tz).date()
+        while current_date <= last_date:
             # Skip weekends if configured
             day_name = current_date.strftime("%A").lower()
             if self.preferences and self.preferences.no_meeting_days and day_name in self.preferences.no_meeting_days:
@@ -105,7 +108,7 @@ class OptimalTimeService:
             # Generate slots for this day
             for hour in range(work_start, work_end):
                 for minute in [0, 30]:
-                    slot_time = timezone.make_aware(
+                    slot_time = tenant_tz.localize(
                         datetime.combine(current_date, datetime.min.time().replace(hour=hour, minute=minute))
                     )
                     
@@ -212,8 +215,9 @@ class OptimalTimeService:
     
     def _count_meetings_on_day(self, date: datetime.date) -> int:
         """Count scheduled meetings on a given day."""
-        day_start = timezone.make_aware(datetime.combine(date, datetime.min.time()))
-        day_end = day_start + timedelta(days=1)
+        tenant_tz = self.tenant.get_timezone()
+        day_start = tenant_tz.localize(datetime.combine(date, datetime.min.time()))
+        day_end = tenant_tz.localize(datetime.combine(date + timedelta(days=1), datetime.min.time()))
         
         return CalendarEvent.objects.filter(
             tenant=self.tenant,
