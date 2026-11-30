@@ -368,7 +368,9 @@ else:
     CSRF_COOKIE_DOMAIN = env('CSRF_COOKIE_DOMAIN', default=_default_cookie_domain(PLATFORM_DOMAIN))
 
 # Allow overriding secure cookie behaviour via env (useful for staging behind HTTPS termination)
-SECURE_COOKIES = env('SECURE_COOKIES', default=(not DEBUG))
+# An empty SECURE_COOKIES= in .env casts to False; treat empty as "unset".
+_secure_cookies_raw = env('SECURE_COOKIES', default='').strip()
+SECURE_COOKIES = (not DEBUG) if not _secure_cookies_raw else env.bool('SECURE_COOKIES')
 # Ensure secure cookie flags are always defined to avoid NameError in DEBUG
 # - Defaults to SECURE_COOKIES (typically False in DEBUG, True in production unless overridden)
 SESSION_COOKIE_SECURE = bool(SECURE_COOKIES)
