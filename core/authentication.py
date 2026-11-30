@@ -48,10 +48,12 @@ class SupabaseJWTAuthentication(authentication.BaseAuthentication):
         if not user_id:
             raise exceptions.AuthenticationFailed('JWT token missing user ID')
         
-        # Extract tenant_id from user_metadata (stored during signup)
-        # Supabase includes user_metadata in the JWT claims
-        user_metadata = payload.get('user_metadata', {})
-        tenant_id = user_metadata.get('tenant_id') or payload.get(settings.SUPABASE_CONFIG['tenant_claim'])
+        # Tenant hint from server-controlled claims only. user_metadata is
+        # writable by the user themselves (supabase.auth.update_user), so it
+        # must never decide which tenant a request acts on. app_metadata can
+        # only be set with the service-role key.
+        app_metadata = payload.get('app_metadata', {}) or {}
+        tenant_id = app_metadata.get('tenant_id') or payload.get(settings.SUPABASE_CONFIG['tenant_claim'])
         
         # Query PostgreSQL for TenantUser by auth_user_id
         # This links the Supabase auth user to the PostgreSQL tenant data
