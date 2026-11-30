@@ -16,6 +16,13 @@ from .monitoring import track_agent_execution, log_intent_classification
 
 logger = logging.getLogger(__name__)
 
+VALID_NEXT_AGENTS = {
+    "calendar_meeting_agent",
+    "meeting_minutes_agent",
+    "message_agent",
+    "general_agent",
+}
+
 
 class OrchestratorAgent:
     """
@@ -223,7 +230,18 @@ Respond with ONLY a JSON object in this format:
             # Validate result
             intent = result.get("intent", "general")
             next_agents = result.get("next_agents", ["general_agent"])
-            confidence = result.get("confidence", 0.5)
+            # Validate LLM output types: a bare string made the graph router
+            # take next_agents[0] == "c" and silently fall through to the
+            # responder; a string confidence made "< 0.5" raise TypeError.
+            if isinstance(next_agents, str):
+                next_agents = [next_agents]
+            if not isinstance(next_agents, list):
+                next_agents = []
+            next_agents = [a for a in next_agents if a in VALID_NEXT_AGENTS] or ["general_agent"]
+            try:
+                confidence = float(result.get("confidence", 0.5))
+            except (TypeError, ValueError):
+                confidence = 0.5
             
             # If confidence is too low, route to general_agent
             if confidence < 0.5:
