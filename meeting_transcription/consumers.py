@@ -167,14 +167,14 @@ class MeetingTranscriptionConsumer(AsyncWebsocketConsumer):
                     # Signal stream to stop
                     self.audio_queue.put(None)
                     # Disconnect client
-                    self.assemblyai_client.disconnect(terminate=True)
+                    await asyncio.to_thread(self.assemblyai_client.disconnect, terminate=True)
                     logger.info("[ASSEMBLYAI] Disconnected from AssemblyAI SDK")
                 except Exception as e:
                     logger.warning(f"Error disconnecting AssemblyAI client: {e}")
 
             # Wait for thread to finish (with timeout)
             if self.assemblyai_thread and self.assemblyai_thread.is_alive():
-                self.assemblyai_thread.join(timeout=2.0)
+                await asyncio.to_thread(self.assemblyai_thread.join, 2.0)
         except Exception as e:
             logger.warning(f"Error stopping AssemblyAI client/thread: {e}", exc_info=True)
             # Continue anyway - we still need to save the transcript
@@ -240,7 +240,7 @@ class MeetingTranscriptionConsumer(AsyncWebsocketConsumer):
                                 # Signal stream to stop
                                 self.audio_queue.put(None)
                                 # Disconnect client
-                                self.assemblyai_client.disconnect(terminate=True)
+                                await asyncio.to_thread(self.assemblyai_client.disconnect, terminate=True)
                                 logger.info("[ASSEMBLYAI] Disconnected from AssemblyAI SDK")
                             except Exception as e:
                                 logger.warning(f"Error disconnecting AssemblyAI client: {e}")
@@ -479,12 +479,15 @@ class MeetingTranscriptionConsumer(AsyncWebsocketConsumer):
 
             # Connect with parameters
             # Enable speaker diarization (speaker_labels) for multi-speaker detection
-            client.connect(
+            # client.connect() is a blocking network handshake; run it off the
+            # event loop so other WebSockets on this worker don't freeze.
+            await asyncio.to_thread(
+                client.connect,
                 StreamingParameters(
                     sample_rate=16000,
                     format_turns=True,
                     speaker_labels=True,  # Enable speaker diarization
-                )
+                ),
             )
 
             self.assemblyai_client = client
