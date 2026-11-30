@@ -278,8 +278,16 @@ Synthesize a clear, natural response. If a specialized agent (meeting_minutes_ag
             status = message_output.get("status", "")
             if status == "sent":
                 summary_lines.append("✅ Email/message sent successfully")
+            elif status == "partial":
+                # Some recipients got it: don't report this as a total failure.
+                failed = message_output.get("failed_emails") or []
+                summary_lines.append(
+                    f"⚠️ {message_output.get('message', 'Email sent to some recipients')}"
+                    + (f" (failed: {', '.join(failed)})" if failed else "")
+                )
             elif status == "skipped":
-                reason = message_output.get("reason", "")
+                # message_agent puts the explanation in "message", not "reason".
+                reason = message_output.get("reason") or message_output.get("message", "")
                 summary_lines.append(f"⏭️ Email skipped: {reason}")
             else:
                 error = message_output.get("error", "Unknown error")
