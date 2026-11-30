@@ -595,6 +595,11 @@ TWILIO_VALIDATE_SIGNATURE = env.bool('TWILIO_VALIDATE_SIGNATURE', default=True)
 # Number of reverse proxies in front of Django that append to X-Forwarded-For
 # (e.g. 1 behind nginx/ALB). 0 = use REMOTE_ADDR only.
 TRUSTED_PROXY_COUNT = env.int('TRUSTED_PROXY_COUNT', default=0)
+# Behind a TLS-terminating proxy, trust its X-Forwarded-Proto so
+# request.is_secure()/build_absolute_uri() report https. Otherwise the URL used
+# for Twilio signature validation is http:// and valid webhooks are rejected.
+if TRUSTED_PROXY_COUNT:
+    SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
 
 # Encrypted Model Fields Configuration
 # django-encrypted-model-fields uses FIELD_ENCRYPTION_KEY setting
