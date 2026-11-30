@@ -13,7 +13,7 @@ from django.shortcuts import redirect
 from django.utils import timezone
 from rest_framework import status
 from rest_framework.decorators import api_view, permission_classes
-from rest_framework.permissions import IsAuthenticated
+from rest_framework.permissions import IsAdminUser, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 from django.utils.decorators import method_decorator
@@ -697,7 +697,7 @@ class ServiceDisconnectView(APIView):
 
 
 @api_view(['GET'])
-@permission_classes([IsAuthenticated])
+@permission_classes([IsAdminUser])
 def oauth_config_check(request):
     """
     Check what OAuth credentials are currently loaded (for debugging).
@@ -710,7 +710,6 @@ def oauth_config_check(request):
     
     # Show partial values for verification (first 15 chars, last 10 chars)
     client_id_preview = f"{client_id[:15]}...{client_id[-10:]}" if len(client_id) > 25 else client_id
-    client_secret_preview = f"{client_secret[:10]}...{client_secret[-5:]}" if len(client_secret) > 15 else "***" if client_secret else ""
     
     return Response(
         {
@@ -721,8 +720,6 @@ def oauth_config_check(request):
             },
             'client_secret': {
                 'set': bool(client_secret),
-                'preview': client_secret_preview,
-                'length': len(client_secret),
             },
             'redirect_uri': redirect_uri,
             'all_configured': all([client_id, client_secret, redirect_uri]),
