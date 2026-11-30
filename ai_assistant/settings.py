@@ -592,6 +592,10 @@ TWILIO_STATUS_CALLBACK = env('TWILIO_STATUS_CALLBACK', default='').strip() or No
 # Set to False only for local testing without Twilio.
 TWILIO_VALIDATE_SIGNATURE = env.bool('TWILIO_VALIDATE_SIGNATURE', default=True)
 
+# Number of reverse proxies in front of Django that append to X-Forwarded-For
+# (e.g. 1 behind nginx/ALB). 0 = use REMOTE_ADDR only.
+TRUSTED_PROXY_COUNT = env.int('TRUSTED_PROXY_COUNT', default=0)
+
 # Encrypted Model Fields Configuration
 # django-encrypted-model-fields uses FIELD_ENCRYPTION_KEY setting
 # Must be a Fernet key (32 url-safe base64-encoded bytes as a string)

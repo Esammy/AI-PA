@@ -70,11 +70,20 @@ class PublicChatView(APIView):
         return super().dispatch(request, *args, **kwargs)
 
     def _get_client_ip(self, request):
-        """Extract client IP for rate limiting."""
+        """
+        Extract client IP for rate limiting.
+
+        The left-most X-Forwarded-For entry is client-controlled, so trusting
+        it let anyone bypass the rate limit with a random header per request.
+        Only honour entries appended by our own proxies (TRUSTED_PROXY_COUNT).
+        """
+        from django.conf import settings
+        proxy_count = getattr(settings, 'TRUSTED_PROXY_COUNT', 0)
         xff = request.META.get('HTTP_X_FORWARDED_FOR')
-        if xff:
-            # X-Forwarded-For may contain multiple IPs, take the first
-            return xff.split(',')[0].strip()
+        if proxy_count and xff:
+            entries = [e.strip() for e in xff.split(',') if e.strip()]
+            if len(entries) >= proxy_count:
+                return entries[-proxy_count]
         return request.META.get('REMOTE_ADDR', 'unknown')
 
     def post(self, request):
