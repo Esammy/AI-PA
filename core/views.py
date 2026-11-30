@@ -87,6 +87,11 @@ class CookieCheckView(APIView):
     permission_classes = []
 
     def get(self, request):
+        # Diagnostic only: it is unauthenticated and reveals cookie names and
+        # the cookie domain, so don't expose it in production.
+        if not settings.DEBUG:
+            from django.http import Http404
+            raise Http404()
         has_cookie = bool(request.COOKIES.get('access_token'))
         cookies = list(request.COOKIES.keys())
         return Response({
