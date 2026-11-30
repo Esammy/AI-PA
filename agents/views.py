@@ -194,10 +194,12 @@ class PublicChatView(APIView):
         
         except Exception as e:
             logger.error(f"Public chat error: {e}", exc_info=True)
+            # Anonymous endpoint: never return raw exception text (it can
+            # contain internal details); it is logged above.
             return Response(
                 {
                     'success': False,
-                    'error': str(e),
+                    'error': 'Sorry, something went wrong. Please try again.',
                     'message': 'Failed to process chat message',
                 },
                 status=status.HTTP_500_INTERNAL_SERVER_ERROR,
