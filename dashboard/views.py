@@ -12,12 +12,13 @@ from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated
 from rest_framework import status
 
+from tenancy.mixins import TenantMemberRequiredMixin
 from tenancy.models import CalendarEvent, Tenant, Conversation, ROLE_BOSS_ASSISTANT
 
 logger = logging.getLogger(__name__)
 
 
-class DashboardStatsView(APIView):
+class DashboardStatsView(TenantMemberRequiredMixin, APIView):
     """
     Get dashboard statistics.
     Calculates real-time stats from the database.
@@ -79,7 +80,7 @@ class DashboardStatsView(APIView):
         return Response(stats)
 
 
-class DashboardActivityView(APIView):
+class DashboardActivityView(TenantMemberRequiredMixin, APIView):
     """
     Get recent activity (bookings and chats).
     Fetches recent calendar events as activity.
@@ -147,7 +148,7 @@ class DashboardActivityView(APIView):
         return Response(activity)
 
 
-class ConversationHistoryView(APIView):
+class ConversationHistoryView(TenantMemberRequiredMixin, APIView):
     """
     Get list of user's boss chat conversations.
     Returns most recent 50 conversations.
@@ -206,7 +207,7 @@ class ConversationHistoryView(APIView):
         return Response(conversation_list)
 
 
-class ConversationDetailView(APIView):
+class ConversationDetailView(TenantMemberRequiredMixin, APIView):
     """
     Get full conversation with all messages.
     """
