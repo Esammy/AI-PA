@@ -330,9 +330,15 @@ class LLMProviderFactory:
             except LLMRateLimitError as e:
                 # Rate limit - wait and retry
                 wait_time = e.retry_after if hasattr(e, 'retry_after') and e.retry_after else (2 ** attempt)
+                last_error = e
+                if attempt == max_retries - 1:
+                    raise
+                # Cap the wait: this runs inside a synchronous request, and a
+                # large provider retry_after would block the worker for minutes
+                # before falling back to the next provider.
+                wait_time = min(wait_time, 10)
                 logger.warning(f"Rate limit hit, waiting {wait_time}s before retry {attempt + 1}/{max_retries}")
                 time.sleep(wait_time)
-                last_error = e
                 
             except (LLMNetworkError, LLMTimeoutError) as e:
                 # Network/timeout - exponential backoff
