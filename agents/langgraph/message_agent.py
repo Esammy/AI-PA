@@ -21,6 +21,24 @@ from .monitoring import track_agent_execution, log_tool_execution
 logger = logging.getLogger(__name__)
 
 
+def _normalize_emails(value) -> List[str]:
+    """Coerce LLM output to a de-duplicated list of valid email addresses."""
+    from core.input_validation import InputValidationError, validate_email
+    if isinstance(value, str):
+        value = [value]
+    if not isinstance(value, list):
+        return []
+    cleaned = []
+    for item in value:
+        if not isinstance(item, str) or not item.strip():
+            continue
+        try:
+            cleaned.append(validate_email(item.strip()))
+        except InputValidationError:
+            logger.warning(f"Dropping invalid email address from LLM output: {item!r}")
+    return list(dict.fromkeys(cleaned))
+
+
 class MessageAgent:
     """
     Message Agent for sending emails and messages.
@@ -433,6 +451,11 @@ Best regards,
         try:
             # Extract email details from user message using LLM
             extracted = self._extract_email_data(user_message, state)
+            # LLM output may give a bare string (iterated char by char), null,
+            # or invalid addresses; normalize and validate before sending.
+            extracted["recipients"] = _normalize_emails(extracted.get("recipients"))
+            extracted["cc"] = _normalize_emails(extracted.get("cc"))
+            extracted["bcc"] = _normalize_emails(extracted.get("bcc"))
             
             if not extracted.get("recipients"):
                 return {
@@ -460,14 +483,14 @@ Best regards,
             sent_count = 0
             failed_emails = []
             
-            for email in recipients:
+            for index, email in enumerate(recipients):
                 try:
                     result = email_tool.send_email(
                         to_email=email,
                         subject=subject,
                         body=body,
-                        cc=cc if email == recipients[0] else None,  # Only CC on first email
-                        bcc=bcc if email == recipients[0] else None,  # Only BCC on first email
+                        cc=(cc or None) if index == 0 else None,  # Only CC on first email
+                        bcc=(bcc or None) if index == 0 else None,  # Only BCC on first email
                     )
                     
                     if result.get("success"):
