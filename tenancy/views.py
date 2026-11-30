@@ -148,7 +148,7 @@ class AgentConfigView(APIView):
             return access_error
 
         try:
-            config = AgentConfig.objects.for_tenant(tenant).get()
+            config = AgentConfig.objects.for_tenant(tenant).get(agent_role=ROLE_BOSS_ASSISTANT)
             serializer = AgentConfigSerializer(config)
             return Response(serializer.data, status=status.HTTP_200_OK)
         except AgentConfig.DoesNotExist:
@@ -202,7 +202,7 @@ class AgentConfigView(APIView):
             return access_error
 
         # Check if config already exists
-        if AgentConfig.objects.for_tenant(tenant).exists():
+        if AgentConfig.objects.for_tenant(tenant).filter(agent_role=ROLE_BOSS_ASSISTANT).exists():
             return Response(
                 {'error': 'Agent configuration already exists. Use PATCH to update.'},
                 status=status.HTTP_400_BAD_REQUEST,
@@ -253,10 +253,10 @@ class AgentConfigUpdateView(APIView):
             return access_error
 
         try:
-            config = AgentConfig.objects.for_tenant(tenant).get()
+            config = AgentConfig.objects.for_tenant(tenant).get(agent_role=ROLE_BOSS_ASSISTANT)
         except AgentConfig.DoesNotExist:
             # Create if doesn't exist
-            config = AgentConfig.objects.create(tenant=tenant)
+            config = AgentConfig.objects.create(tenant=tenant, agent_role=ROLE_BOSS_ASSISTANT)
 
         serializer = AgentConfigUpdateSerializer(config, data=request.data, partial=True)
         if serializer.is_valid():
@@ -305,7 +305,7 @@ def agent_config_preview(request):
         return access_error
 
     try:
-        config = AgentConfig.objects.for_tenant(tenant).get()
+        config = AgentConfig.objects.for_tenant(tenant).get(agent_role=ROLE_BOSS_ASSISTANT)
     except AgentConfig.DoesNotExist:
         config = None
 
