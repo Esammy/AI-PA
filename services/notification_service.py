@@ -203,7 +203,9 @@ class NotificationService:
             return
         from services.notifications import WhatsAppService
         svc = WhatsAppService()
-        svc.send_message(to_number=to_number, message=notification.content or notification.subject or "Notification")
+        result = svc.send_message(to_number=to_number, message=notification.content or notification.subject or "Notification")
+        if not result.get("success"):
+            raise RuntimeError(f"WhatsApp send failed: {result.get('error', 'unknown')}")
 
     def _get_owner_whatsapp_number(self) -> str | None:
         """Get tenant owner's WhatsApp number (E.164)."""
@@ -261,7 +263,9 @@ class NotificationService:
             svc = WhatsAppService()
             result = svc.send_message(to_number=to_number, message=response_text)
             if not result.get("success"):
-                logger.warning(f"WhatsApp send failed for task reminder: {result.get('error', 'unknown')}")
+                # Raise so the notification stays unsent and is retried,
+                # instead of being marked sent although nothing was delivered.
+                raise RuntimeError(f"WhatsApp send failed for task reminder: {result.get('error', 'unknown')}")
         task.reminder_sent = True
         task.save(update_fields=["reminder_sent"])
 
