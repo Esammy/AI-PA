@@ -236,9 +236,11 @@ class TenantMiddleware:
                 return tenant
         
         # Priority 3: Query parameter (for development/testing with Postman, etc.)
-        # Only allow in DEBUG mode or when authenticated for security
+        # Only allow in DEBUG mode. (request.user is always set by
+        # AuthenticationMiddleware - AnonymousUser is truthy - so it must not
+        # be used as a gate here.)
         from django.conf import settings
-        if settings.DEBUG or getattr(request, "user", None):
+        if settings.DEBUG:
             tenant_slug = request.GET.get('tenant')
             if tenant_slug:
                 tenant = self._get_tenant_by_slug(tenant_slug)
