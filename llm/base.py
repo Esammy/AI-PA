@@ -54,6 +54,21 @@ class BaseLLMProvider(ABC):
     behavior across different providers (Groq, OpenAI, Mistral, etc.).
     """
 
+
+    def _bound_client(self, temperature=None, max_tokens=None):
+        """
+        Return the LangChain client with per-call generation params bound.
+
+        generate()/stream()/... accept temperature and max_tokens but used to
+        call self.client directly, so callers' values were silently ignored.
+        """
+        params = {}
+        if temperature is not None:
+            params['temperature'] = temperature
+        if max_tokens is not None:
+            params['max_tokens'] = max_tokens
+        return self.client.bind(**params) if params else self.client
+
     def __init__(self, api_key: str, model: str, **kwargs):
         """
         Initialize the LLM provider.

@@ -85,7 +85,7 @@ class GroqProvider(BaseLLMProvider):
         messages.append(HumanMessage(content=prompt))
 
         try:
-            response = self.client.invoke(messages)
+            response = self._bound_client(temperature, max_tokens).invoke(messages)
             usage = response.response_metadata.get('usage', {}) if hasattr(response, 'response_metadata') else {}
 
             return LLMResponse(
@@ -135,7 +135,7 @@ class GroqProvider(BaseLLMProvider):
         messages.append(HumanMessage(content=prompt))
 
         try:
-            for chunk in self.client.stream(messages):
+            for chunk in self._bound_client(temperature, max_tokens).stream(messages):
                 if isinstance(chunk, ChatGenerationChunk):
                     yield LLMStreamChunk(
                         content=chunk.text,
@@ -165,7 +165,7 @@ class GroqProvider(BaseLLMProvider):
         messages.append(HumanMessage(content=prompt))
 
         try:
-            response = await self.client.ainvoke(messages)
+            response = await self._bound_client(temperature, max_tokens).ainvoke(messages)
             usage = response.response_metadata.get('usage', {}) if hasattr(response, 'response_metadata') else {}
 
             return LLMResponse(
@@ -199,7 +199,7 @@ class GroqProvider(BaseLLMProvider):
         messages.append(HumanMessage(content=prompt))
 
         try:
-            async for chunk in self.client.astream(messages):
+            async for chunk in self._bound_client(temperature, max_tokens).astream(messages):
                 if isinstance(chunk, ChatGenerationChunk):
                     yield LLMStreamChunk(
                         content=chunk.text,
@@ -283,7 +283,7 @@ class OpenAIProvider(BaseLLMProvider):
         messages.append(HumanMessage(content=prompt))
 
         try:
-            response = self.client.invoke(messages)
+            response = self._bound_client(temperature, max_tokens).invoke(messages)
             usage = response.response_metadata.get('token_usage', {}) if hasattr(response, 'response_metadata') else {}
 
             return LLMResponse(
@@ -317,7 +317,7 @@ class OpenAIProvider(BaseLLMProvider):
         messages.append(HumanMessage(content=prompt))
 
         try:
-            for chunk in self.client.stream(messages):
+            for chunk in self._bound_client(temperature, max_tokens).stream(messages):
                 if isinstance(chunk, ChatGenerationChunk):
                     yield LLMStreamChunk(
                         content=chunk.text,
@@ -347,7 +347,7 @@ class OpenAIProvider(BaseLLMProvider):
         messages.append(HumanMessage(content=prompt))
 
         try:
-            response = await self.client.ainvoke(messages)
+            response = await self._bound_client(temperature, max_tokens).ainvoke(messages)
             usage = response.response_metadata.get('token_usage', {}) if hasattr(response, 'response_metadata') else {}
 
             return LLMResponse(
@@ -381,7 +381,7 @@ class OpenAIProvider(BaseLLMProvider):
         messages.append(HumanMessage(content=prompt))
 
         try:
-            async for chunk in self.client.astream(messages):
+            async for chunk in self._bound_client(temperature, max_tokens).astream(messages):
                 if isinstance(chunk, ChatGenerationChunk):
                     yield LLMStreamChunk(
                         content=chunk.text,
@@ -464,7 +464,7 @@ class MistralProvider(BaseLLMProvider):
         messages.append(HumanMessage(content=prompt))
 
         try:
-            response = self.client.invoke(messages)
+            response = self._bound_client(temperature, max_tokens).invoke(messages)
             usage = response.response_metadata.get('token_usage', {}) if hasattr(response, 'response_metadata') else {}
 
             return LLMResponse(
@@ -498,7 +498,7 @@ class MistralProvider(BaseLLMProvider):
         messages.append(HumanMessage(content=prompt))
 
         try:
-            for chunk in self.client.stream(messages):
+            for chunk in self._bound_client(temperature, max_tokens).stream(messages):
                 if isinstance(chunk, ChatGenerationChunk):
                     yield LLMStreamChunk(
                         content=chunk.text,
@@ -528,7 +528,7 @@ class MistralProvider(BaseLLMProvider):
         messages.append(HumanMessage(content=prompt))
 
         try:
-            response = await self.client.ainvoke(messages)
+            response = await self._bound_client(temperature, max_tokens).ainvoke(messages)
             usage = response.response_metadata.get('token_usage', {}) if hasattr(response, 'response_metadata') else {}
 
             return LLMResponse(
@@ -562,7 +562,7 @@ class MistralProvider(BaseLLMProvider):
         messages.append(HumanMessage(content=prompt))
 
         try:
-            async for chunk in self.client.astream(messages):
+            async for chunk in self._bound_client(temperature, max_tokens).astream(messages):
                 if isinstance(chunk, ChatGenerationChunk):
                     yield LLMStreamChunk(
                         content=chunk.text,
