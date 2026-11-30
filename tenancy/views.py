@@ -14,7 +14,7 @@ from rest_framework.response import Response
 from rest_framework.throttling import SimpleRateThrottle
 from rest_framework.views import APIView
 
-from .models import AgentConfig, CapabilityPolicy, ROLE_CHOICES, ROLE_BOSS_ASSISTANT, ROLE_PUBLIC_ASSISTANT, Tenant
+from .models import AgentConfig, CapabilityPolicy, ROLE_CHOICES, ROLE_BOSS_ASSISTANT, ROLE_PUBLIC_ASSISTANT, Tenant, TenantUser
 from .serializers import AgentConfigSerializer, AgentConfigUpdateSerializer, CapabilityPolicySerializer
 from .mixins import TenantOwnerRequiredMixin
 from django.contrib.auth.decorators import login_required
