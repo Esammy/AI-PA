@@ -24,6 +24,29 @@ from tenancy.models import Tenant, TenantUser
 
 logger = logging.getLogger(__name__)
 
+
+def _orphan_tenant_for_signup(tenant_external_id, email):
+    """
+    Return the tenant named in a user's signup metadata only if it is safe to
+    attach that user to it as OWNER.
+
+    user_metadata is writable by the user (it can be set at signup directly
+    against Supabase with the public anon key), so its tenant_id must not be
+    trusted on its own. Only recover the "signup created the tenant but not
+    the TenantUser" case: the tenant must have no members yet and its
+    primary_contact_email must be the signing-in user's email.
+    """
+    if not tenant_external_id or not email:
+        return None
+    tenant = Tenant.objects.by_external_id(tenant_external_id).first()
+    if not tenant:
+        return None
+    if (tenant.primary_contact_email or '').strip().lower() != email.strip().lower():
+        return None
+    if TenantUser.objects.filter(tenant=tenant).exists():
+        return None
+    return tenant
+
 from .serializers import (
     DeleteUserSerializer,
     RefreshSessionSerializer,
@@ -203,7 +226,7 @@ class SignInView(APIView):
                         
                         if tenant_external_id:
                             try:
-                                tenant = Tenant.objects.by_external_id(tenant_external_id).first()
+                                tenant = _orphan_tenant_for_signup(tenant_external_id, res.user.email)
                                 if tenant:
                                     tenant_slug = tenant.slug
                                     tenant_name = tenant.name
@@ -222,16 +245,6 @@ class SignInView(APIView):
                                     )
                             except Exception as e:
                                 logger.warning(f"Could not resolve tenant from metadata: {e}")
-                        elif desired_slug:
-                            # Last resort: try to find tenant by slug
-                            try:
-                                tenant = Tenant.objects.filter(slug=desired_slug).first()
-                                if tenant:
-                                    tenant_slug = tenant.slug
-                                    tenant_name = tenant.name
-                                    tenant_id = str(tenant.external_id)
-                            except Exception:
-                                pass
                 except (ValueError, Exception) as e:
                     logger.warning(f"Error resolving tenant for user {res.user.id}: {e}")
                     pass
@@ -447,8 +460,8 @@ class VerifyOtpView(APIView):
             
             # Check if TenantUser already exists
             if not TenantUser.objects.filter(auth_user_id=auth_user_id).exists() and tenant_id:
-                try:
-                    tenant = Tenant.objects.by_external_id(tenant_id).get()
+                tenant = _orphan_tenant_for_signup(tenant_id, res.user.email)
+                if tenant:
                     TenantUser.objects.create(
                         tenant=tenant,
                         auth_user_id=auth_user_id,
@@ -457,8 +470,6 @@ class VerifyOtpView(APIView):
                         role=TenantUser.ROLE_OWNER,
                         is_active=True,
                     )
-                except Tenant.DoesNotExist:
-                    pass  # Tenant should have been created during signup
 
         session = res.session.model_dump() if res.session else None
         return Response(
