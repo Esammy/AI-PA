@@ -58,7 +58,7 @@ class MeetingTranscriptionConsumer(AsyncWebsocketConsumer):
 
             # Verify token and extract tenant
             try:
-                payload = verify_ws_token(token)
+                payload = verify_ws_token(token, consume=True)
                 tenant_id = payload.get('tenant')
                 
                 if not tenant_id:

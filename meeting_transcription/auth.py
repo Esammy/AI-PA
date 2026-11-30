@@ -65,12 +65,14 @@ def generate_ws_token(payload: Optional[Dict[str, Any]] = None, secret: Optional
     return f"{payload_b64}.{signature}"
 
 
-def verify_ws_token(token: str, require_tenant: Optional[str] = None) -> Dict[str, Any]:
+def verify_ws_token(token: str, require_tenant: Optional[str] = None, consume: bool = False) -> Dict[str, Any]:
     """Verify the token signature and expiry.
 
     Args:
         token: token string produced by `generate_ws_token` or `WSTokenView`
         require_tenant: if provided, the returned payload must include a matching tenant id.
+        consume: if True, mark the token's nonce as used so the token cannot be
+            replayed (tokens travel in the WebSocket URL and can leak via logs).
 
     Returns:
         Decoded payload as a dict when verification succeeds.
@@ -108,5 +110,14 @@ def verify_ws_token(token: str, require_tenant: Optional[str] = None) -> Dict[st
     if require_tenant is not None:
         if str(payload.get('tenant')) != str(require_tenant):
             raise PermissionDenied('Tenant mismatch')
+
+    if consume:
+        from django.core.cache import cache
+        nonce = payload.get('nonce')
+        if not nonce:
+            raise ValueError('Token missing nonce')
+        # cache.add is atomic: it only succeeds the first time this nonce is seen.
+        if not cache.add(f"ws_token_nonce:{nonce}", 1, timeout=max(exp - now, 1)):
+            raise ValueError('Token already used')
 
     return payload
