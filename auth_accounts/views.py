@@ -41,7 +41,7 @@ class SignUpView(APIView):
     authentication_classes = []
     permission_classes = []
 
-    @method_decorator(ratelimit(key='ip', rate='50/h', method='POST', block=False))
+    @method_decorator(ratelimit(key='ip', rate='50/h', method='POST', block=True))
     def post(self, request):
         """
         Sign up a new user with proper transaction management.
@@ -167,7 +167,7 @@ class SignInView(APIView):
     authentication_classes = []
     permission_classes = []
 
-    @method_decorator(ratelimit(key='ip', rate='50/h', method='POST', block=False))
+    @method_decorator(ratelimit(key='ip', rate='50/h', method='POST', block=True))
     def post(self, request):
         logger.info(f"[SignInView] POST request received. Data keys: {list(request.data.keys())}")
         logger.info(f"[SignInView] Request method: {request.method}, Path: {request.path}")
