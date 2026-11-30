@@ -27,8 +27,13 @@ def verify_twilio_signature(request):
     Returns:
         bool: True if signature is valid
     """
+    auth_token = getattr(settings, 'TWILIO_AUTH_TOKEN', '') or ''
+    if not auth_token:
+        # Fail closed: an empty token cannot authenticate anything.
+        logger.error("TWILIO_AUTH_TOKEN is not configured; rejecting webhook")
+        return False
     try:
-        validator = RequestValidator(settings.TWILIO_AUTH_TOKEN)
+        validator = RequestValidator(auth_token)
         
         signature = request.META.get('HTTP_X_TWILIO_SIGNATURE', '')
         url = request.build_absolute_uri()
@@ -55,8 +60,9 @@ def whatsapp_webhook(request):
     """
     
     try:
-        # Verify request is from Twilio (skip in DEBUG mode)
-        if not settings.DEBUG:
+        # Verify request is from Twilio. Only an explicit opt-out (for local
+        # testing) skips this - never DEBUG alone, which is often left on.
+        if getattr(settings, 'TWILIO_VALIDATE_SIGNATURE', True):
             if not verify_twilio_signature(request):
                 logger.warning("Invalid Twilio signature")
                 return HttpResponse("Invalid signature", status=403)

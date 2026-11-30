@@ -589,6 +589,8 @@ TWILIO_AUTH_TOKEN = env('TWILIO_AUTH_TOKEN', default='').strip()
 TWILIO_WHATSAPP_FROM = env('TWILIO_WHATSAPP_FROM', default='whatsapp:+14155238886').strip()
 # Optional: valid HTTPS URL to override account default StatusCallback (avoids 21609 when account has "none")
 TWILIO_STATUS_CALLBACK = env('TWILIO_STATUS_CALLBACK', default='').strip() or None
+# Set to False only for local testing without Twilio.
+TWILIO_VALIDATE_SIGNATURE = env.bool('TWILIO_VALIDATE_SIGNATURE', default=True)
 
 # Encrypted Model Fields Configuration
 # django-encrypted-model-fields uses FIELD_ENCRYPTION_KEY setting
