@@ -342,7 +342,7 @@ class TenantUser(TenantAwareModel):
         ordering = ("email",)
         constraints = [
             models.CheckConstraint(
-                check=models.Q(user__isnull=False) | models.Q(auth_user_id__isnull=False),
+                condition=models.Q(user__isnull=False) | models.Q(auth_user_id__isnull=False),
                 name='tenant_user_has_auth_method',
             ),
         ]
