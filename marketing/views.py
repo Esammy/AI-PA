@@ -97,26 +97,11 @@ class LandingPageView(TemplateView):
         dashboard_url = None
         if tenant_user and tenant:
             # Build dashboard URL with tenant slug
-            # Get the base URL for the tenant subdomain
-            scheme = 'https' if self.request.is_secure() else 'http'
-            host = self.request.get_host()
-            
-            # Extract platform domain (everything after first dot, or use current host for localhost)
-            if ':' in host:
-                host = host.split(':')[0]
-            port = f":{self.request.get_port()}" if self.request.get_port() not in (80, 443) else ''
-            
-            # For localhost, subdomains work directly
-            if host in ('localhost', '127.0.0.1'):
-                dashboard_url = f"{scheme}://{tenant.slug}.{host}{port}/app/dashboard/"
-            else:
-                # For production, extract domain after first dot
-                parts = host.split('.')
-                if len(parts) > 1:
-                    domain = '.'.join(parts[1:])
-                else:
-                    domain = host
-                dashboard_url = f"{scheme}://{tenant.slug}.{domain}{port}/app/dashboard/"
+            # Build from PLATFORM_DOMAIN (see Tenant._build_tenant_base_url):
+            # deriving it from the request host produced ":80" ports and
+            # "slug.com" for apex hosts.
+            base = tenant._build_tenant_base_url(self.request)
+            dashboard_url = f"{base}/app/dashboard/" if base else None
         
         context.update(
             {

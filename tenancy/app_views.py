@@ -27,25 +27,15 @@ class AppDashboardView(TenantOwnerRequiredMixin, TemplateView):
         # If no tenant but we have tenant_user, redirect to tenant subdomain
         if not tenant and tenant_user and tenant_user.tenant:
             tenant = tenant_user.tenant
-            # Build tenant subdomain URL
-            scheme = 'https' if request.is_secure() else 'http'
-            host = request.get_host()
-            if ':' in host:
-                host = host.split(':')[0]
-            port = f":{request.get_port()}" if request.get_port() not in (80, 443) else ''
-            
-            # For localhost, subdomains work directly
-            if host in ('localhost', '127.0.0.1'):
-                redirect_url = f"{scheme}://{tenant.slug}.{host}{port}/app/dashboard/"
-            else:
-                # For production, extract domain after first dot
-                parts = host.split('.')
-                if len(parts) > 1:
-                    domain = '.'.join(parts[1:])
-                else:
-                    domain = host
-                redirect_url = f"{scheme}://{tenant.slug}.{domain}{port}/app/dashboard/"
-            
+            # Build tenant subdomain URL from PLATFORM_DOMAIN. The old code
+            # compared the string port to ints (always "non-default", giving
+            # https://slug.domain:80) and turned an apex host like
+            # "yourplatform.com" into "com", redirecting to slug.com.
+            base = tenant._build_tenant_base_url(request)
+            if not base:
+                raise Http404("Platform domain is not configured")
+            redirect_url = f"{base}/app/dashboard/"
+
             from django.shortcuts import redirect
             return redirect(redirect_url)
         

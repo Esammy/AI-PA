@@ -780,20 +780,16 @@ class DashboardView(TemplateView):
                 user_metadata = user.claims.get('user_metadata', {})
                 tenant_slug = user_metadata.get('desired_slug') or user_metadata.get('tenant_slug')
                 if tenant_slug:
-                    # Construct tenant subdomain URL
-                    host = request.get_host().split(':')[0]
-                    port = request.get_port()
-                    protocol = 'https' if request.is_secure() else 'http'
-                    # Extract platform domain (everything after first dot)
-                    if '.' in host:
-                        import re
-                        platform_domain = re.sub(r'^[^.]+\.', '', host)
-                    else:
-                        platform_domain = host
-                    tenant_url = f"{protocol}://{tenant_slug}.{platform_domain}"
-                    if port and port not in [80, 443]:
-                        tenant_url += f":{port}"
-                    return redirect(f"{tenant_url}/app/dashboard/")
+                    # The slug comes from user-editable metadata: only redirect
+                    # to an existing tenant, and build the URL from
+                    # PLATFORM_DOMAIN rather than the request host (apex hosts
+                    # became "slug.com", a third-party domain).
+                    target = Tenant.objects.filter(
+                        slug=Tenant.sanitize_slug(tenant_slug), is_active=True,
+                    ).first()
+                    base = target._build_tenant_base_url(request) if target else ''
+                    if base:
+                        return redirect(f"{base}/app/dashboard/")
         
         # Otherwise, redirect to login
         return redirect('login')
