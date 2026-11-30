@@ -87,7 +87,9 @@ def make_aware(dt: datetime, tz: Optional[pytz.tzinfo.BaseTzInfo] = None) -> dat
     
     # Use localize() to handle DST transitions properly
     try:
-        return tz.localize(dt)
+        # is_dst=None makes pytz raise for ambiguous/non-existent times; with
+        # the default (is_dst=False) these handlers were dead code.
+        return tz.localize(dt, is_dst=None)
     except pytz.AmbiguousTimeError:
         # During "fall back" DST transition, time is ambiguous
         # Default to DST=False (standard time)
@@ -97,7 +99,8 @@ def make_aware(dt: datetime, tz: Optional[pytz.tzinfo.BaseTzInfo] = None) -> dat
         # During "spring forward" DST transition, time doesn't exist
         # Default to DST=True (daylight time)
         logger.warning(f"Non-existent time during DST transition: {dt}, using daylight time")
-        return tz.localize(dt, is_dst=True)
+        # normalize() turns the non-existent wall time into a real one.
+        return tz.normalize(tz.localize(dt, is_dst=True))
 
 
 def convert_to_timezone(dt: datetime, target_tz: pytz.tzinfo.BaseTzInfo) -> datetime:
@@ -224,7 +227,8 @@ def handle_dst_transition(
         Timezone-aware datetime
     """
     try:
-        return tz.localize(naive_dt)
+        # is_dst=None so the DST handlers below actually run.
+        return tz.localize(naive_dt, is_dst=None)
     except pytz.AmbiguousTimeError:
         # During "fall back" DST transition
         logger.info(f"Ambiguous time during DST transition: {naive_dt}")
@@ -232,7 +236,7 @@ def handle_dst_transition(
     except pytz.NonExistentTimeError:
         # During "spring forward" DST transition
         logger.info(f"Non-existent time during DST transition: {naive_dt}")
-        return tz.localize(naive_dt, is_dst=prefer_dst)
+        return tz.normalize(tz.localize(naive_dt, is_dst=prefer_dst))
 
 
 def get_user_timezone(user_tz_string: Optional[str] = None) -> pytz.tzinfo.BaseTzInfo:
