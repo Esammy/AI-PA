@@ -35,7 +35,8 @@ class MeetingTranscriptionConsumer(AsyncWebsocketConsumer):
         self.tenant: Optional[Tenant] = None
         self.meeting: Optional[Meeting] = None
         self.assemblyai_client = None  # AssemblyAI StreamingClient
-        self.audio_queue = queue.Queue()  # Queue for audio chunks from frontend
+        # Bounded so a stalled consumer can't grow memory without limit.
+        self.audio_queue = queue.Queue(maxsize=500)  # Queue for audio chunks from frontend
         self.assemblyai_thread = None  # Thread running the SDK
         self.full_transcript_parts = []
         self.is_recording = False
@@ -165,7 +166,10 @@ class MeetingTranscriptionConsumer(AsyncWebsocketConsumer):
             if self.assemblyai_client:
                 try:
                     # Signal stream to stop
-                    self.audio_queue.put(None)
+                    try:
+                        self.audio_queue.put_nowait(None)
+                    except queue.Full:
+                        pass  # disconnect(terminate=True) below stops the stream anyway
                     # Disconnect client
                     await asyncio.to_thread(self.assemblyai_client.disconnect, terminate=True)
                     logger.info("[ASSEMBLYAI] Disconnected from AssemblyAI SDK")
@@ -238,10 +242,19 @@ class MeetingTranscriptionConsumer(AsyncWebsocketConsumer):
                         if self.assemblyai_client:
                             try:
                                 # Signal stream to stop
-                                self.audio_queue.put(None)
+                                try:
+                                    self.audio_queue.put_nowait(None)
+                                except queue.Full:
+                                    pass  # disconnect(terminate=True) below stops the stream anyway
                                 # Disconnect client
                                 await asyncio.to_thread(self.assemblyai_client.disconnect, terminate=True)
                                 logger.info("[ASSEMBLYAI] Disconnected from AssemblyAI SDK")
+                                # Clear it so later audio frames don't
+                                # auto-restart "recording" into a queue that
+                                # nothing consumes, and disconnect() doesn't
+                                # disconnect twice.
+                                self.assemblyai_client = None
+                                self.is_recording = False
                             except Exception as e:
                                 logger.warning(f"Error disconnecting AssemblyAI client: {e}")
                     except Exception as e:
@@ -290,7 +303,12 @@ class MeetingTranscriptionConsumer(AsyncWebsocketConsumer):
             elif bytes_data:
                 # Handle binary audio data
                 # Auto-start recording if we receive audio and AssemblyAI is connected
-                if not self.is_recording and self.assemblyai_client:
+                streaming = bool(
+                    self.assemblyai_client
+                    and self.assemblyai_thread
+                    and self.assemblyai_thread.is_alive()
+                )
+                if not self.is_recording and streaming:
                     logger.info("Auto-starting recording on first audio chunk")
                     self.is_recording = True
                     await self.send(text_data=json.dumps({
@@ -299,7 +317,7 @@ class MeetingTranscriptionConsumer(AsyncWebsocketConsumer):
                         'message': 'Recording started',
                     }))
                 
-                if self.is_recording and self.assemblyai_client:
+                if self.is_recording and streaming:
                     # Put audio chunk in queue for AssemblyAI SDK to consume
                     # Note: Frontend sends WebM/Opus, but AssemblyAI SDK expects PCM
                     # The SDK should handle conversion, but we may need to convert
@@ -307,7 +325,9 @@ class MeetingTranscriptionConsumer(AsyncWebsocketConsumer):
                         # For now, put raw bytes in queue
                         # TODO: May need to convert WebM to PCM if SDK doesn't handle it
                         logger.debug(f"[AUDIO] Queueing {len(bytes_data)} bytes for AssemblyAI")
-                        self.audio_queue.put(bytes_data)
+                        self.audio_queue.put_nowait(bytes_data)
+                    except queue.Full:
+                        logger.warning("[AUDIO] Audio queue full; dropping chunk")
                     except Exception as e:
                         logger.error(f"Error queueing audio: {e}")
                         await self.send(text_data=json.dumps({
