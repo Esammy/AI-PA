@@ -164,7 +164,7 @@ class SignUpView(APIView):
                 logger.error(f"Failed to cleanup Supabase user {auth_user_id}: {cleanup_error}")
             
             return Response(
-                {'error': 'Failed to create tenant', 'detail': str(e)},
+                {'error': 'Failed to create tenant'},
                 status=status.HTTP_500_INTERNAL_SERVER_ERROR
             )
 
@@ -307,7 +307,7 @@ class SignInView(APIView):
                 )
             else:
                 return Response(
-                    {'error': 'Authentication failed', 'detail': str(e)},
+                    {'error': 'Authentication failed'},
                     status=status.HTTP_500_INTERNAL_SERVER_ERROR
                 )
 
@@ -353,8 +353,9 @@ class SignOutView(APIView):
                 response.delete_cookie('access_token', domain=settings.SESSION_COOKIE_DOMAIN or None)
                 return response
             except Exception as e:
+                logger.warning(f"Sign out with access token failed: {e}")
                 if not refresh_token:
-                    response = Response({'detail': f'Failed to sign out with access token: {str(e)}'}, status=status.HTTP_400_BAD_REQUEST)
+                    response = Response({'detail': 'Failed to sign out with access token'}, status=status.HTTP_400_BAD_REQUEST)
                     response.delete_cookie('access_token', domain=settings.SESSION_COOKIE_DOMAIN or None)
                     return response
                 # Otherwise, fall through to refresh_token method
@@ -372,7 +373,8 @@ class SignOutView(APIView):
                     response.delete_cookie('access_token', domain=settings.SESSION_COOKIE_DOMAIN or None)
                     return response
             except Exception as e:
-                response = Response({'detail': f'Failed to sign out with refresh token: {str(e)}'}, status=status.HTTP_400_BAD_REQUEST)
+                logger.warning(f"Sign out with refresh token failed: {e}")
+                response = Response({'detail': 'Failed to sign out with refresh token'}, status=status.HTTP_400_BAD_REQUEST)
                 response.delete_cookie('access_token', domain=settings.SESSION_COOKIE_DOMAIN or None)
                 return response
 
