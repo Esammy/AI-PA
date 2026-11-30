@@ -66,6 +66,19 @@ class WSTokenView(APIView):
         return Response({'token': token, 'expires_in': ttl, 'expires_at': expires_at})
 
 
+
+def _int_param(request, name, default, minimum, maximum):
+    """Parse an int query param safely: bad input -> default, then clamp.
+
+    int() on raw params raised ValueError (500) for '?limit=abc', and a
+    negative offset made queryset slicing raise AssertionError (500).
+    """
+    try:
+        value = int(request.query_params.get(name, default))
+    except (TypeError, ValueError):
+        value = default
+    return max(minimum, min(maximum, value))
+
 class MeetingViewSet(viewsets.ModelViewSet):
     """
     ViewSet for managing meetings and their transcripts.
@@ -97,8 +110,8 @@ class MeetingViewSet(viewsets.ModelViewSet):
         queryset = self.get_queryset()
         
         # Optional filtering
-        limit = int(request.query_params.get('limit', 20))
-        offset = int(request.query_params.get('offset', 0))
+        limit = _int_param(request, 'limit', 20, 1, 100)
+        offset = _int_param(request, 'offset', 0, 0, 10**9)
         
         total = queryset.count()
         meetings = queryset[offset:offset + limit]
@@ -178,8 +191,8 @@ class MeetingViewSet(viewsets.ModelViewSet):
         from django.utils import timezone
         from datetime import timedelta
         
-        days = int(request.query_params.get('days', 7))
-        limit = int(request.query_params.get('limit', 5))
+        days = _int_param(request, 'days', 7, 1, 365)
+        limit = _int_param(request, 'limit', 5, 1, 100)
         
         cutoff_date = timezone.now() - timedelta(days=days)
         queryset = self.get_queryset().filter(started_at__gte=cutoff_date)[:limit]
