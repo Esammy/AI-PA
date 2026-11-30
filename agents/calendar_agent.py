@@ -889,46 +889,16 @@ class CalendarAgent(BaseAgent):
                     "error": f"Database error: {str(db_error)}",
                 }
 
-                # Format meeting details with timezone-aware display
-                formatted_start = self._format_time_for_user(calendar_event.start_at)
-                formatted_end = self._format_time_for_user(calendar_event.end_at)
+            # Format meeting details with timezone-aware display
+            formatted_start = self._format_time_for_user(calendar_event.start_at)
+            formatted_end = self._format_time_for_user(calendar_event.end_at)
                 
-                self.log_execution(
-                    status="completed",
-                    input_data=input_data,
-                    output_data={
-                        "event_id": str(calendar_event.id),
-                        "google_event_id": google_event_id,
-                        "meeting_details": {
-                            "event_id": str(calendar_event.id),
-                            "google_event_id": google_event_id,
-                            "start_time": calendar_event.start_at.isoformat(),
-                            "end_time": calendar_event.end_at.isoformat(),
-                            "formatted_start_time": formatted_start,
-                            "formatted_end_time": formatted_end,
-                            "title": calendar_event.title,
-                            "contact_name": contact_name,
-                            "contact_email": contact_email,
-                            "purpose": meeting_purpose,
-                            # ✅ Phase 2: Include Meet link and calendar link in logs
-                            "meet_link": meet_link,
-                            "calendar_link": html_link,
-                        },
-                    },
-                )
-
-                # Phase 1: Include conflict analysis warnings if any
-                conflict_warnings = []
-                if hasattr(self, '_last_conflict_analysis') and self._last_conflict_analysis:
-                    analysis = self._last_conflict_analysis
-                    # Only include warnings, not conflicts (conflicts would have blocked booking)
-                    for warning in analysis.get('warnings', []):
-                        if warning.get('severity') in ['medium', 'high']:
-                            conflict_warnings.append(warning.get('message', ''))
-                
-                # ✅ Phase 2: Return success response with Meet link and calendar link
-                return {
-                    "success": True,
+            self.log_execution(
+                status="completed",
+                input_data=input_data,
+                output_data={
+                    "event_id": str(calendar_event.id),
+                    "google_event_id": google_event_id,
                     "meeting_details": {
                         "event_id": str(calendar_event.id),
                         "google_event_id": google_event_id,
@@ -940,13 +910,43 @@ class CalendarAgent(BaseAgent):
                         "contact_name": contact_name,
                         "contact_email": contact_email,
                         "purpose": meeting_purpose,
-                        # ✅ Phase 2: Include Meet link and calendar link
+                        # ✅ Phase 2: Include Meet link and calendar link in logs
                         "meet_link": meet_link,
                         "calendar_link": html_link,
-                        # Phase 1: Include conflict warnings
-                        "conflict_warnings": conflict_warnings,
                     },
-                }
+                },
+            )
+
+            # Phase 1: Include conflict analysis warnings if any
+            conflict_warnings = []
+            if hasattr(self, '_last_conflict_analysis') and self._last_conflict_analysis:
+                analysis = self._last_conflict_analysis
+                # Only include warnings, not conflicts (conflicts would have blocked booking)
+                for warning in analysis.get('warnings', []):
+                    if warning.get('severity') in ['medium', 'high']:
+                        conflict_warnings.append(warning.get('message', ''))
+                
+            # ✅ Phase 2: Return success response with Meet link and calendar link
+            return {
+                "success": True,
+                "meeting_details": {
+                    "event_id": str(calendar_event.id),
+                    "google_event_id": google_event_id,
+                    "start_time": calendar_event.start_at.isoformat(),
+                    "end_time": calendar_event.end_at.isoformat(),
+                    "formatted_start_time": formatted_start,
+                    "formatted_end_time": formatted_end,
+                    "title": calendar_event.title,
+                    "contact_name": contact_name,
+                    "contact_email": contact_email,
+                    "purpose": meeting_purpose,
+                    # ✅ Phase 2: Include Meet link and calendar link
+                    "meet_link": meet_link,
+                    "calendar_link": html_link,
+                    # Phase 1: Include conflict warnings
+                    "conflict_warnings": conflict_warnings,
+                },
+            }
 
         except OperationalError as e:
             # Database locking error - retry might help
