@@ -16,3 +16,7 @@ logs
 
 __pycache__/
 *.pyc
+# Local environments
+.venv/
+venv/
+.pytest_cache/
