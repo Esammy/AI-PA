@@ -304,7 +304,7 @@ class ConversationDetailView(TenantMemberRequiredMixin, APIView):
         
         # Update fields
         if 'subject' in request.data:
-            conversation.subject = request.data['subject'][:255]  # Limit to 255 chars
+            conversation.subject = str(request.data.get('subject') or '')[:255]  # Limit to 255 chars
         
         if 'is_starred' in request.data:
             conversation.is_starred = bool(request.data['is_starred'])
