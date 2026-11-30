@@ -1397,7 +1397,7 @@ class CalendarTool(BaseTool):
                 defaults={
                     "first_name": first_name,
                     "last_name": last_name,
-                    "phone": contact_phone,
+                    "phone": contact_phone or "",
                 }
             )
             
