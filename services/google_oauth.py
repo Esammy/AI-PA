@@ -223,9 +223,16 @@ class GoogleOAuthService:
             except Exception as e:
                 logger.error(f"Failed to get email from Calendar API fallback: {e}")
 
-        # Convert naive datetime to timezone-aware (credentials.expiry is naive UTC)
+        # Credentials built from the raw token response carry no expiry, so
+        # derive it from expires_in. Without this expires_at was always None
+        # and every API call forced a token refresh first.
         expires_at = None
-        if credentials.expiry:
+        if token_json.get('expires_in'):
+            try:
+                expires_at = timezone.now() + timedelta(seconds=int(token_json['expires_in']))
+            except (TypeError, ValueError):
+                expires_at = None
+        if expires_at is None and credentials.expiry:
             if timezone.is_naive(credentials.expiry):
                 # Make timezone-aware (assume UTC since Google OAuth returns UTC)
                 expires_at = timezone.make_aware(credentials.expiry, dt_timezone.utc)
