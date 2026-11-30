@@ -121,7 +121,22 @@ class PublicChatAgent(BaseAgent):
             """
             if not is_calendar_connected(self.tenant):
                 return {"success": False, "error": "Calendar not connected"}
-            
+
+            # Tool arguments come from the LLM, which an anonymous visitor can
+            # steer: validate them before inviting/emailing anyone.
+            contact_email = safe_validate_email(contact_email)
+            contact_name = safe_validate_name(contact_name)
+            if not contact_email or not contact_name:
+                return {"success": False, "error": "A valid name and email address are required"}
+            try:
+                duration_minutes = int(duration_minutes)
+            except (TypeError, ValueError):
+                duration_minutes = DEFAULT_MEETING_DURATION
+            if not 15 <= duration_minutes <= 120:
+                return {"success": False, "error": "Meeting duration must be between 15 and 120 minutes"}
+            meeting_purpose = str(meeting_purpose or '')[:1000]
+            preferred_times = [str(t)[:100] for t in (preferred_times or [])][:5]
+
             try:
                 result = self.calendar_tool.book_event(
                     contact_name=contact_name,
