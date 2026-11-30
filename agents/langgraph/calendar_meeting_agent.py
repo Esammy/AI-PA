@@ -17,6 +17,17 @@ from .monitoring import track_agent_execution, log_tool_execution
 logger = logging.getLogger(__name__)
 
 
+def _clean_email(value) -> str:
+    """Return a validated email address, or '' if value isn't one."""
+    if not isinstance(value, str) or not value.strip():
+        return ""
+    from core.input_validation import InputValidationError, validate_email
+    try:
+        return validate_email(value.strip())
+    except InputValidationError:
+        return ""
+
+
 class CalendarMeetingAgent:
     """
     Calendar Meeting Agent for calendar operations.
@@ -298,6 +309,18 @@ Respond with ONLY the JSON object, no markdown, no explanation."""
                     "missing_fields": missing_fields,
                     "needs_invitation": False,
                 }
+
+            # LLM output is untrusted: validate addresses before inviting anyone.
+            contact_email = _clean_email(extracted["contact_email"])
+            if not contact_email:
+                return {
+                    "action": "book_event",
+                    "status": "failed",
+                    "error": f"'{extracted['contact_email']}' is not a valid email address.",
+                    "missing_fields": ["contact_email"],
+                    "needs_invitation": False,
+                }
+            extracted["contact_email"] = contact_email
             
             # Book the event
             result = calendar_tool.book_event(
@@ -314,13 +337,20 @@ Respond with ONLY the JSON object, no markdown, no explanation."""
                 meeting_details = result.get("meeting_details", {})
                 
                 # Extract attendee emails for invitation
-                attendee_emails = []
-                if extracted.get("contact_email"):
-                    attendee_emails.append(extracted["contact_email"])
-                
-                # Check if multiple people mentioned
-                additional_emails = extracted.get("additional_attendees", [])
-                attendee_emails.extend(additional_emails)
+                # additional_attendees may be null or a bare string in LLM
+                # output: extend(None) raised TypeError *after* the event was
+                # booked (user told "Failed"), and a string added single
+                # characters as "emails".
+                additional = extracted.get("additional_attendees") or []
+                if isinstance(additional, str):
+                    additional = [additional]
+                if not isinstance(additional, list):
+                    additional = []
+                attendee_emails = list(dict.fromkeys(
+                    email for email in (
+                        _clean_email(e) for e in [extracted["contact_email"], *additional]
+                    ) if email
+                ))
                 
                 return {
                     "action": "book_event",
