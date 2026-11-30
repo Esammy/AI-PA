@@ -549,12 +549,25 @@ END:VCALENDAR
         Returns:
             HTML email content
         """
-        title = meeting_details.get('title', 'Meeting')
-        purpose = meeting_details.get('purpose', '')
-        start_time = meeting_details.get('formatted_start_time', meeting_details.get('start_time', ''))
-        end_time = meeting_details.get('formatted_end_time', meeting_details.get('end_time', ''))
-        meet_link = meeting_details.get('meet_link')
-        calendar_link = meeting_details.get('calendar_link')
+        # Escape everything interpolated into the HTML: contact_name, title
+        # and purpose can come from anonymous public-chat users, and this
+        # email is sent from the tenant's own mailbox (phishing vector).
+        import html as html_lib
+
+        def _esc(value):
+            return html_lib.escape(str(value or ''), quote=True)
+
+        def _safe_url(value):
+            value = str(value or '')
+            return html_lib.escape(value, quote=True) if value.startswith('https://') else None
+
+        contact_name = _esc(contact_name)
+        title = _esc(meeting_details.get('title', 'Meeting'))
+        purpose = _esc(meeting_details.get('purpose', ''))
+        start_time = _esc(meeting_details.get('formatted_start_time', meeting_details.get('start_time', '')))
+        end_time = _esc(meeting_details.get('formatted_end_time', meeting_details.get('end_time', '')))
+        meet_link = _safe_url(meeting_details.get('meet_link'))
+        calendar_link = _safe_url(meeting_details.get('calendar_link'))
         
         # Tenant branding
         tenant_name = self.tenant.name or "AI Assistant"
