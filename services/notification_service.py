@@ -145,19 +145,26 @@ class NotificationService:
         failed_count = 0
         
         for notification in due_notifications:
+            # Atomically claim the row before sending. The cron job, the
+            # management command, the API and the Celery eta task can all
+            # pick up the same unsent notification; without a claim each of
+            # them sends it (sending includes a multi-second LLM call).
+            claimed = ScheduledNotification.objects.filter(
+                pk=notification.pk, sent=False,
+            ).update(sent=True, sent_at=timezone.now())
+            if not claimed:
+                continue
             try:
                 if notification.channel == ScheduledNotification.CHANNEL_EMAIL:
                     self._send_email_notification(notification)
                 elif notification.channel == ScheduledNotification.CHANNEL_WHATSAPP:
                     self._send_whatsapp_notification(notification)
-                
-                notification.sent = True
-                notification.sent_at = timezone.now()
-                notification.save(update_fields=['sent', 'sent_at'])
                 sent_count += 1
-                
+
             except Exception as e:
                 logger.error(f"Failed to send notification {notification.id}: {e}", exc_info=True)
+                # Release the claim so a later run can retry.
+                ScheduledNotification.objects.filter(pk=notification.pk).update(sent=False, sent_at=None)
                 failed_count += 1
         
         return {
