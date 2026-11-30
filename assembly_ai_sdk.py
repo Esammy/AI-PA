@@ -4,6 +4,8 @@
 #
 # Note: Some macOS users may need to use `pip3` instead of `pip`.
 
+import os
+
 import assemblyai as aai
 from assemblyai.streaming.v3 import (
      BeginEvent,
@@ -20,7 +22,7 @@ import logging
 from typing import Type
 
 # Replace with your chosen API key, this is the "default" account api key
-api_key = "5513a1d8e9434170a5b733a9cfe0fd8b"
+api_key = os.environ["ASSEMBLYAI_API_KEY"]
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
