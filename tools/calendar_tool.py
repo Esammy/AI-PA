@@ -261,6 +261,29 @@ class CalendarTool(BaseTool):
             elif not day_name_found:
                 # No day name found, start with base date (today)
                 target_date = base_date
+
+            # Explicit calendar date ("2025-12-24 14:00", "12/24 3pm",
+            # "December 24 at 3pm"). The hour regex below matches first and
+            # dateutil never runs, so the date was ignored and the meeting was
+            # booked today/tomorrow. (Month names must be followed by a day
+            # number that isn't a time, so "may I book 3pm" doesn't match.)
+            explicit_date = False
+            months = r'(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?'
+            date_regex = (
+                r'\b\d{4}-\d{1,2}-\d{1,2}\b'
+                r'|\b\d{1,2}/\d{1,2}(?:/\d{2,4})?\b'
+                r'|\b' + months + r'\s+\d{1,2}(?:st|nd|rd|th)?\b(?!\s*(?:am|pm|:))'
+                r'|\b\d{1,2}(?:st|nd|rd|th)?\s+(?:of\s+)?' + months + r'(?:\s|$|,)'
+            )
+            if not day_name_found and not is_tomorrow_explicit and re.search(date_regex, time_str_lower):
+                try:
+                    default_naive = base_date.replace(tzinfo=None, hour=0, minute=0, second=0, microsecond=0)
+                    parsed_date = dateutil_parser.parse(time_str, default=default_naive, fuzzy=True)
+                    target_date = user_tz.localize(datetime.combine(parsed_date.date(), datetime.min.time()))
+                    explicit_date = True
+                    logger.info(f"📅 Explicit date in '{time_str}': {target_date.strftime('%Y-%m-%d')}")
+                except (ValueError, OverflowError) as e:
+                    logger.debug(f"Explicit date parse failed for '{time_str}': {e}")
             
             # Extract hour from time string
             hour = None
@@ -317,7 +340,7 @@ class CalendarTool(BaseTool):
                     logger.warning(f"⚠️ Defaulting to hour={hour} (2pm) for unparseable time string: '{time_str}'")
             
             # Determine if we should use tomorrow based on whether time is in the past
-            if hour is not None and not day_name_found:
+            if hour is not None and not day_name_found and not explicit_date:
                 test_naive = target_date.replace(hour=hour, minute=minute, second=0, microsecond=0, tzinfo=None)
                 test_aware = self._handle_dst_transition(test_naive, user_tz)
                 
