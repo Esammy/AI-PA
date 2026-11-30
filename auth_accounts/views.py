@@ -450,7 +450,14 @@ class VerifyOtpView(APIView):
         serializer.is_valid(raise_exception=True)
 
         supabase = get_supabase_client()
-        res = supabase.auth.verify_otp(serializer.validated_data)
+        try:
+            res = supabase.auth.verify_otp(serializer.validated_data)
+        except Exception as e:
+            logger.info(f"OTP verification failed: {e}")
+            return Response(
+                {'error': 'Invalid or expired verification code'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
 
         # If this is a signup confirmation and we have a user, ensure TenantUser exists
         if res.user and serializer.validated_data.get('type') == 'signup':
@@ -474,7 +481,7 @@ class VerifyOtpView(APIView):
         session = res.session.model_dump() if res.session else None
         return Response(
             {
-                'user': res.user.model_dump(),
+                'user': res.user.model_dump() if res.user else None,
                 'session': session,
             }
         )
